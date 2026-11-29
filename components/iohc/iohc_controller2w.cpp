@@ -213,10 +213,17 @@ namespace IOHC {
         }
     }
 
+    // GCC warns that the optional target and current position passed in
+    // here from apply_status_report_() may be used uninitialized once this
+    // is inlined there. Every caller checks has_value() first, so it is a
+    // false positive; the warning is off for this helper and that function.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
     static bool has_reached_target_position(uint16_t target, uint16_t position) {
         const uint16_t gap = target > position ? target - position : position - target;
         return gap <= STATUS_POS_TOLERANCE_RAW;
     }
+#pragma GCC diagnostic pop
 
     // Execution state, bits [2:0] of a status byte (proto_device_model.h):
     // 2/3 waiting, 4 executing are moving; 0, 1, 5 are at rest; 6/7 undefined.
@@ -971,7 +978,7 @@ namespace IOHC {
         discovery_low_power_ = declared->low_power_2w();
         char buf[7];
         ESP_LOGI(TAG, "Pairing %s (%s) directly; it must have its pairing window open", addr_str(device_, buf),
-                 declared->get_name().c_str());
+                 LOG_STR_ARG(declared->get_log_name()));
         start_key_round_(1);
         run_job_();
     }
@@ -1109,7 +1116,7 @@ namespace IOHC {
         if (declared != nullptr) {
             ESP_LOGI(TAG, "Device %s took the key and is paired to this bridge (%s). Set that cover's Mode to Two-Way "
                           "to control it over 2W.",
-                     buf, declared->get_name().c_str());
+                     buf, LOG_STR_ARG(declared->get_log_name()));
         } else {
             ESP_LOGW(TAG, "Device %s took the key and is paired to this bridge. No cover declares it yet: set the "
                           "cover's motor_address to \"%c%c%c%c%c%c\", reflash, then set its Mode to Two-Way.",
@@ -1180,7 +1187,7 @@ namespace IOHC {
             if (declared != nullptr) {
                 known++;
                 snprintf(line, sizeof(line), "\n  %s: %s, rssi=%.1f dBm, power_save=%s", buf,
-                         declared->get_name().c_str(), r.rssi, power_save);
+                         LOG_STR_ARG(declared->get_log_name()), r.rssi, power_save);
             } else {
                 snprintf(line, sizeof(line), "\n  %s: no cover declares it (motor_address), rssi=%.1f dBm, "
                                              "power_save=%s",
@@ -1408,6 +1415,11 @@ namespace IOHC {
         apply_status_report_(s, exchange_.dst, d[0], target, current, remaining_s, trust_position, battery_byte);
     }
 
+    // See has_reached_target_position(): GCC's "may be used uninitialized"
+    // for the optional target, current position and remaining time here is a
+    // false positive, every read sits behind a has_value() check.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
     void IOHCController2W::apply_status_report_(Session2W &s, const IOHC::address &motor, uint8_t status_byte,
                                                 std::optional<uint16_t> target, std::optional<uint16_t> current,
                                                 std::optional<uint16_t> remaining_s, bool trusted_poll,
@@ -1544,6 +1556,7 @@ namespace IOHC {
         if (trusted_poll || s.next_poll_ms == 0 || time_reached(s.next_poll_ms, next)) s.next_poll_ms = next;
         ESP_LOGD(TAG, "Device %s: next status poll in %lu ms", buf, static_cast<unsigned long>(delay_ms));
     }
+#pragma GCC diagnostic pop
 
     // --- Device-originated status updates ---
 
