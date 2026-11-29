@@ -35,6 +35,8 @@ namespace IOHC {
     volatile bool iohcRadio::send_lock = false;
     volatile iohcRadio::RadioState iohcRadio::radioState = iohcRadio::RadioState::IDLE;
     volatile bool iohcRadio::txComplete = false;
+    volatile uint32_t iohcRadio::preambles_detected = 0;
+    volatile uint32_t iohcRadio::frames_completed = 0;
 
 
     TaskHandle_t handle_interrupt;
@@ -86,9 +88,14 @@ namespace IOHC {
             //    ets_printf("TX: TXDONE detected, flag set\n");
             //    iohcRadio::setRadioState(iohcRadio::RadioState::RX);
             //} else {
+                if (iohcRadio::radioState != iohcRadio::RadioState::TX &&
+                    iohcRadio::radioState != iohcRadio::RadioState::PAYLOAD)
+                    iohcRadio::frames_completed = iohcRadio::frames_completed + 1;
                 iohcRadio::setRadioState(iohcRadio::RadioState::PAYLOAD);
             //}
         } else if (preamble) {
+            if (iohcRadio::radioState != iohcRadio::RadioState::PREAMBLE)
+                iohcRadio::preambles_detected = iohcRadio::preambles_detected + 1;
             iohcRadio::setRadioState(iohcRadio::RadioState::PREAMBLE);
         } else {
             iohcRadio::setRadioState(iohcRadio::RadioState::RX);
@@ -209,6 +216,14 @@ namespace IOHC {
         Radio::setCarrier(Radio::Carrier::Frequency, scan_freqs[0]); //868950000);
         // Radio::calibrate();
         Radio::setRx();
+    }
+
+    void iohcRadio::recover_rx() {
+        if (radioState == RadioState::TX) return;
+        Radio::setStandby();
+        Radio::clearFlags();
+        Radio::setRx();
+        setRadioState(RadioState::RX);
     }
 
     void iohcRadio::retune(uint32_t freq_hz) {
@@ -347,8 +362,12 @@ void iohcRadio::startQueuedSend() {
     // called every IOHCComponent::loop() tick as well as from send(), so a
     // batch that's still cooling down gets retried automatically within one
     // tick of the cooldown elapsing.
+    // A 2W pairing frame or in-session answer is exempt (iohcPacket::
+    // skip_send_gap): an answer held back by the gap arrives too late.
     uint32_t now_us = esp_timer_get_time();
-    if (now_us - last_send_started_us_ < MIN_INTER_SEND_US) {
+    const auto &next = sendQueue.front();
+    const bool skip_gap = next.size() == 1 && next[0]->skip_send_gap;
+    if (!skip_gap && now_us - last_send_started_us_ < MIN_INTER_SEND_US) {
         return;
     }
     last_send_started_us_ = now_us;
@@ -362,9 +381,15 @@ void iohcRadio::startQueuedSend() {
 
     auto packet = packets2send[txCounter];
 
-    // 🟢 Set long preamble for first packet
-    Radio::setPreambleLength(LONG_PREAMBLE_MS);
-    ESP_LOGV(TAG, "TX: Using LONG preamble (%d ms)", LONG_PREAMBLE_MS);
+    // 🟢 Long wake-up preamble for the first packet, unless the packet asks for
+    // a specific start preamble (2W discovery, see iohcPacket::start_preamble).
+    if (packet->start_preamble != 0) {
+        Radio::setPreambleLength(packet->start_preamble);
+        ESP_LOGV(TAG, "TX: Using start preamble of %u symbols", packet->start_preamble);
+    } else {
+        Radio::setPreambleLength(LONG_PREAMBLE_MS);
+        ESP_LOGV(TAG, "TX: Using LONG preamble (%d ms)", LONG_PREAMBLE_MS);
+    }
 
     // Send first packet immediately
     Radio::setStandby();

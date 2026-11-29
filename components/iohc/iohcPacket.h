@@ -290,11 +290,16 @@ namespace IOHC {
     // passive-decode path reads buffer[11]/[12] directly (= this struct's
     // `main[0]`/`main[1]`) rather than using this struct - kept that way
     // deliberately for now, see Phase 3a notes before consolidating.
+    // Byte layout of a status-poll answer per laberning/home_io_control
+    // (hub_status.cpp PRIVATE_RESPONSE_*): status (execution state in bits
+    // 2:0), then the TARGET position at 2-3 and the CURRENT position at 4-5
+    // (raw/512 = closure %), the remaining travel seconds at 6-7.
     struct _p0x04_14 {
         uint8_t status;
         uint8_t unknown1;
-        uint8_t main[2]; // position echo, raw/2 = closure %
-        uint8_t unmapped1[4];
+        uint8_t target[2];
+        uint8_t current[2];
+        uint8_t remaining[2];
         address commanding_controller; // last controller to command a move - NOT necessarily TaHoma's own address
         uint8_t unmapped2[3];
     };
@@ -427,6 +432,17 @@ namespace IOHC {
         unsigned long repeatTime = 0L;
         uint8_t repeat = 0;
         bool lock = false;
+        // Preamble length (SX1276 bytes) of the FIRST transmission of this packet.
+        // 0 keeps the default long wake-up preamble every send starts with. Set it
+        // for frames that must reach an always-listening receiver behind a short
+        // start preamble (the 2W discovery broadcast): real controllers send the
+        // discovery behind about 52 bytes, and some receivers ignore a long one.
+        uint16_t start_preamble = 0;
+        // Skips the radio's inter-send gap. Set on 2W pairing frames and on
+        // answers to a frame addressed to this bridge: a device only listens
+        // for its answer for a few milliseconds, and these are single frames
+        // that cannot form the multi-motor burst the gap guards against.
+        bool skip_send_gap = false;
         unsigned long delayed = 0;
 
         double afc{}; // AFC freq correction applied

@@ -1,7 +1,12 @@
 #pragma once
 
+#include <optional>
+
 #include "esphome/core/component.h"
 #include "esphome/components/cover/cover.h"
+#include "esphome/components/sensor/sensor.h"
+#include "esphome/components/binary_sensor/binary_sensor.h"
+#include "esphome/components/text_sensor/text_sensor.h"
 #include "../iohc.h"
 #include "../iohc_remote1w.h"
 #include <Preferences.h>
@@ -16,14 +21,19 @@ class IOHCCover : public cover::Cover, public Component {
   //   between send and arrival is a local BlindPosition travel-time
   //   estimate - purely cosmetic (animates "still moving" in HA), clamped to
   //   land exactly on the commanded target regardless of timing drift.
-  // MY: matches the RTS bridge's own default model exactly - 3 discrete
-  //   states (0.0 closed / 0.5 MY-or-stopped / 1.0 open), no time tracking.
-  //   Any position request strictly between 0 and 1 maps to the physical
-  //   MY/Stop button (cmd main=0xd2), same button either way. The only mode
-  //   that does NOT send arbitrary percentage targets.
   // TWO_WAY: real motor-reported position via the 2W challenge/response
   //   layer - not implemented yet, selecting it just logs a warning and
   //   ignores commands.
+  //
+  // MY (retired 2026-11-27, kept only as a migration target below): the RTS
+  // bridge's own default model - 3 discrete states (0.0 closed / 0.5
+  // MY-or-stopped / 1.0 open), no time tracking. Removed from the select's
+  // options (select/__init__.py) as unused on this bridge's own install, and
+  // no other known install was ever confirmed using it either. Numeric
+  // value kept so a cover whose persisted "mode" byte is still 1 can be
+  // recognized and migrated to Position rather than silently reinterpreted
+  // as something else - see setup()'s load of this value. Never construct
+  // this value outside that one migration check.
   enum class Mode : uint8_t { POSITION = 0, MY = 1, TWO_WAY = 2 };
 
   void setup() override;
@@ -111,13 +121,16 @@ class IOHCCover : public cover::Cover, public Component {
   // just sending Vent instead of Stop.
   void press_my();
 
-  // "Program (2W)" button entry point (Phase 3) - arms this bridge's shared
-  // IOHC::IOHCController2W to bond with this cover's own motor_address.
-  // Requires motor_address to be set (see set_motor_address()) - fails fast
-  // with a log warning otherwise, never falls back to "listen for any
-  // motor's DISCOVER broadcast" (see the plan file's "scoping DISCOVER
-  // matches" rationale - a real security consideration, not just tidiness).
+  // "Program (2W)" button: laberning's Discover & Pair
+  // (IOHC::IOHCController2W::discover_and_pair()). Whichever device answers
+  // the discovery is paired; the log names it and the cover that declares it.
   void press_prog2w();
+
+  // The motor is a low-power (battery) receiver: its 2W frames need the
+  // wake-up preamble (laberning's per-device `low_power:`).
+  void set_low_power_2w(bool low_power) { low_power_2w_ = low_power; }
+  bool low_power_2w() const { return low_power_2w_; }
+  void set_status_refresh_interval_ms(uint32_t ms) { status_refresh_interval_ms_ = ms; }
 
   // Real motor address (6 hex chars) - as assigned by Somfy, NOT this
   // bridge's own 1W virtual remote identity (node/key above, which is a
@@ -125,14 +138,45 @@ class IOHCCover : public cover::Cover, public Component {
   // Name (2W) buttons and Two-Way mode - see README for how to look this up
   // (Overkiz's own unique_id, if you have TaHoma/Connexoon).
   void set_motor_address(const std::string &motor_address_hex);
-  // Phase 3d - called only from IOHCController2W's own send_command()
-  // completion (iohc_controller2w.cpp), never from an unvalidated/passive
-  // source. Allowed to update the cover's real position/current_operation:
-  // the frame it comes from is actively solicited by our own authenticated
-  // command and verified via the live 0x3C/0x3D challenge/response - see
-  // Finding 10's "never let an unvalidated side-channel corrupt the primary
-  // entity" rule, which this deliberately does not fall under.
-  void update_real_position_authoritative(float closure_percent);
+  // A Two-Way report from IOHCController2W: a status poll reply or a
+  // status update, authenticated under this bridge's key (never a passive
+  // source, Finding 10). Closures are motor space (0 open, 100 closed);
+  // nullopt when the report holds none. `moving` is the controller's verdict
+  // (classify_stopped_report()). Sets the position and the direction the way
+  // laberning/home_io_control's on_device_update_() does.
+  void on_2w_report(std::optional<float> current_closure, std::optional<float> target_closure, bool moving);
+  // A Two-Way command did not get through: its predicted movement is withdrawn
+  // (rollback_optimistic()); a failed stop gives back the movement it replaced.
+  void on_2w_command_failed(bool was_stop);
+
+  // Passive 2W status (cmd 0x04 answer of a motor, overheard while another
+  // controller such as TaHoma polls it; see IOHCComponent::on_receive()).
+  // Nothing here can reach this cover's own position/state: a passively
+  // decoded frame has no integrity check, so it only feeds the two standalone
+  // sensors below and the log, never the entity used for control.
+  //
+  // commander_matches(): the frame's "Commander" field is this cover's own
+  // virtual remote address, i.e. our bridge sent the last command the motor
+  // obeyed. motor_matches(): the frame was sent by this cover's configured
+  // motor_address (needs motor_address, optional).
+  bool commander_matches(const uint8_t *commander) const;
+  bool motor_matches(const uint8_t *source) const;
+  // Closures are 0 = open, 100 = closed. target_valid is false when the
+  // target echoes a non-position command (stop, vent, ...); stopped is the
+  // motor's own execution state.
+  void on_status_heard(float target_closure, bool target_valid, float current_closure, bool current_valid,
+                       bool stopped, uint8_t status, bool commander_is_ours, float rssi_dbm, float afc_hz);
+  // Any frame sent by this cover's motor_address, decoded or not. RSSI is a
+  // property of the reception, so a misdecoded payload cannot corrupt it.
+  void update_last_rssi(float rssi_dbm);
+  void set_last_rssi_sensor(sensor::Sensor *s) { last_rssi_sensor_ = s; }
+  // battery: true (laberning/home_io_control's Battery Low and Battery).
+  void set_battery_low_sensor(binary_sensor::BinarySensor *s) { battery_low_sensor_ = s; }
+  void set_battery_state_sensor(text_sensor::TextSensor *s) { battery_state_sensor_ = s; }
+  bool has_battery_sensors() const { return battery_low_sensor_ != nullptr || battery_state_sensor_ != nullptr; }
+  // A coarse battery level from a Two-Way status report (BatteryState:
+  // 1 low, 2 normal, 3 full; 0 is no level, a mains motor).
+  void on_battery_level(uint8_t level);
 
  protected:
   void control(const cover::CoverCall &call) override;
@@ -170,6 +214,39 @@ class IOHCCover : public cover::Cover, public Component {
   std::string nvs_key_;
   IOHC::address motor_address_{};
   bool has_motor_address_{false};
+  bool low_power_2w_{false};
+  uint32_t status_refresh_interval_ms_{0};
+  // Two-Way direction (platform_cover.cpp): the last reported closure, the
+  // predicted target of our own command until a report supersedes it, and
+  // the direction a stop replaced.
+  float last_2w_closure_{-1.0f};
+  float predicted_2w_target_{-1.0f};
+  cover::CoverOperation stop_replaced_operation_{cover::COVER_OPERATION_IDLE};
+  bool stop_pending_{false};
+  // Direction of travelling from one closure to another (operation_toward()).
+  cover::CoverOperation operation_toward_(float from_closure, float to_closure) const;
+  sensor::Sensor *last_rssi_sensor_{nullptr};
+  binary_sensor::BinarySensor *battery_low_sensor_{nullptr};
+  text_sensor::TextSensor *battery_state_sensor_{nullptr};
+
+  // Confirm-and-resend (switch "Confirm And Resend (1W)"). A 1W command gets
+  // no reply, but the motor's status answer, overheard when TaHoma polls it
+  // about 35 s later, carries its position: closure = 100 - the open percent
+  // we sent (Open 0, Close 100, Position p -> 100 - p). After an Open, Close
+  // or Position in Mode::POSITION the cover waits for an answer that matches;
+  // without one it sends the same command again (see check_confirmation_()).
+  void arm_confirmation_(IOHC::RemoteButton button, int percent, float expected_closure);
+  void check_confirmation_();
+  // Takes the motor's real position over as this cover's state (see
+  // on_status_heard() for when that is allowed).
+  void adopt_real_position_(float closure_percent);
+  bool confirm_pending_{false};
+  IOHC::RemoteButton pending_button_{IOHC::RemoteButton::Open};
+  int pending_percent_{-1};
+  float pending_expected_closure_{0.0f};
+  uint32_t pending_first_ms_{0};
+  uint32_t pending_sent_ms_{0};
+  uint8_t pending_resends_{0};
 
   Mode mode_{Mode::POSITION};
   // Explicitly global-scoped: inside esphome::iohc, unqualified "Preferences"

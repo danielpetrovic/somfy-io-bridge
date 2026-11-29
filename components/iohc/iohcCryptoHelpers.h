@@ -81,11 +81,7 @@ namespace iohcCrypto {
     // under the fixed, public transfer_key, then XORed with `system_key`.
     // frame_data corrected against a real, independently-verified working
     // reference (github.com/nicolas5000/io-rts-esp32's crypt_2w_key()) -
-    // see io-2w-protocol.md Finding 28. Same XOR is symmetric, so this
-    // function doubles as the passive-derivation primitive: called with a
-    // captured KEY_TRANSFERT payload in place of a real system_key, it
-    // recovers the real system_key instead (see IOHCController2W's passive
-    // key-sniff state machine).
+    // see io-2w-protocol.md Finding 28.
     void build_key_transfert_response(const uint8_t *motor_challenge, const uint8_t *system_key, uint8_t *out_response16);
 
     // Builds a 6-byte CHALLENGE_ANSWER (0x3D) payload in response to a

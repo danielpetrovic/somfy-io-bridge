@@ -1,14 +1,33 @@
+/*
+   Portions of this file are ported from laberning/home_io_control
+   (https://github.com/laberning/home_io_control), MIT License,
+   Copyright (c) 2026-present Lars Berning and other contributors.
+   See LICENSES/MIT-home_io_control.txt.
+ */
+
 #include "iohc_cover.h"
 #include "esphome/core/log.h"
 #include "../iohcCryptoHelpers.h"
+#include "esp_timer.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
 
 namespace esphome {
 namespace iohc {
 
 static const char *const TAG = "iohc.cover";
+
+// Confirm-and-resend tuning. A status answer is heard about 35 s after a
+// command (TaHoma polls the motor), so the window is 60 s plus the travel time.
+static constexpr float CONFIRM_TOLERANCE = 3.0f;          // percent
+static constexpr uint32_t CONFIRM_WINDOW_MS = 60000;      // plus the travel time
+static constexpr uint8_t MAX_RESENDS = 2;
+static constexpr float ADOPT_TOLERANCE = 3.0f;            // percent
+static constexpr uint32_t ADOPT_QUIET_MS = 30000;         // after the travel time since our last command
+
+static uint32_t now_ms() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
 
 // ESP32 NVS namespace names are capped at 15 chars - hash the nvs_key down
 // to a short, fixed, deterministic one, same approach as iohc_remote1w.cpp.
@@ -30,6 +49,16 @@ void IOHCCover::setup() {
   cover_prefs_namespace_ = cover_nvs_namespace_for(this->nvs_key_);
   cover_prefs_.begin(cover_prefs_namespace_.c_str(), false);
   mode_ = static_cast<Mode>(cover_prefs_.getUChar("mode", static_cast<uint8_t>(Mode::POSITION)));
+  if (mode_ == Mode::MY) {
+    // "Open / My / Close" was removed from the select's options 2026-11-27
+    // (unused). A cover whose NVS still holds the old value 1 migrates to
+    // One-Way, the only remaining mode that still covers the same ground
+    // (percentage targets) - never left reinterpreted as whatever a future
+    // mode might someday reuse that numeric value for.
+    ESP_LOGW(TAG, "This cover's saved mode was 'Open / My / Close', which has been removed - migrated to One-Way");
+    mode_ = Mode::POSITION;
+    cover_prefs_.putUChar("mode", static_cast<uint8_t>(mode_));
+  }
   // Live value the remote actually uses - falls back to the compile-time
   // YAML-resolved seed only on first-ever boot (no persisted value yet).
   // Set live via the My Pattern switch from here on - see
@@ -60,6 +89,15 @@ void IOHCCover::setup() {
     remote_.position_tracker().setPosition(raw_position * 100.0f);
   }
 
+  parent_->register_status_cover(this);
+  // Two-Way: the motor's status is read after boot (and refreshed at rest
+  // when status_refresh_interval is set); until then the saved position shows.
+  if (has_motor_address_)
+    parent_->controller2w().register_cover(motor_address_, this, low_power_2w_, status_refresh_interval_ms_);
+
+  // Drop the value an earlier version of this component persisted under this
+  // key (July 2026): it is stale and nothing reads it any more.
+  cover_prefs_.remove("target_closure");
 }
 
 void IOHCCover::set_motor_address(const std::string &motor_address_hex) {
@@ -69,23 +107,221 @@ void IOHCCover::set_motor_address(const std::string &motor_address_hex) {
   has_motor_address_ = true;
 }
 
-void IOHCCover::update_real_position_authoritative(float closure_percent) {
-  closure_percent = std::clamp(closure_percent, 0.0f, 100.0f);
-  // closure (0=open/100=closed) -> HA cover convention (0=closed/1=open) -
-  // this comes from the motor's own reported physical state, independent
-  // of which RemoteButton we chose to send, so an inverted cover needs its
-  // own flip here too (Invert Direction), separate from the control()-side
-  // inversion below.
-  float open_percent = invert_ ? (closure_percent / 100.0f) : (1.0f - closure_percent / 100.0f);
-  ESP_LOGI(TAG, "2W command confirmed - real position now %.0f%% open", open_percent * 100.0f);
-  this->position = open_percent;
-  this->current_operation = cover::COVER_OPERATION_IDLE;
+bool IOHCCover::commander_matches(const uint8_t *commander) const {
+  return memcmp(remote_.node(), commander, sizeof(IOHC::address)) == 0;
+}
+
+bool IOHCCover::motor_matches(const uint8_t *source) const {
+  return has_motor_address_ && memcmp(motor_address_, source, sizeof(IOHC::address)) == 0;
+}
+
+void IOHCCover::on_status_heard(float target_closure, bool target_valid, float current_closure, bool current_valid,
+                                bool stopped, uint8_t status, bool commander_is_ours, float rssi_dbm, float afc_hz) {
+  uint32_t last_cmd = remote_.last_cmd_ms();
+  uint32_t now = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+  char age[32];
+  if (last_cmd == 0) {
+    snprintf(age, sizeof(age), "no command since boot");
+  } else {
+    snprintf(age, sizeof(age), "%.1f s after our last command", (now - last_cmd) / 1000.0f);
+  }
+  char target_text[16];
+  if (target_valid) {
+    snprintf(target_text, sizeof(target_text), "%.0f%%", target_closure);
+  } else {
+    snprintf(target_text, sizeof(target_text), "none");
+  }
+  ESP_LOGI(TAG, "%s: status heard, %s, current %.0f%% closed, target %s, status=0x%02X commander=%s, %.1f dBm, "
+                "afc %+.0f Hz, %s",
+           LOG_STR_ARG(this->get_log_name()), stopped ? "stopped" : "moving", current_closure, target_text, status,
+           commander_is_ours ? "us" : "other", rssi_dbm, afc_hz, age);
+  update_last_rssi(rssi_dbm);
+
+  if (!parent_->confirm_resend_wanted() || mode_ != Mode::POSITION) {
+    return;
+  }
+
+  // Confirmation: the motor took the last command, its target is where that
+  // command sent it (while it still travels, too). The cover already shows
+  // that target, so nothing else to do.
+  if (target_valid) {
+    target_closure = std::clamp(target_closure, 0.0f, 100.0f);
+    if (confirm_pending_ && std::fabs(target_closure - pending_expected_closure_) <= CONFIRM_TOLERANCE) {
+      ESP_LOGI(TAG, "%s: command confirmed, motor target %.0f%% closed, %.1f s after the first send, %u resend(s)",
+               LOG_STR_ARG(this->get_log_name()), target_closure, (now_ms() - pending_first_ms_) / 1000.0f,
+               static_cast<unsigned>(pending_resends_));
+      confirm_pending_ = false;
+      return;
+    }
+  }
+
+  // Adopting the real position: the motor's current position, once it
+  // reports itself at rest. Only here is the heard position allowed to change
+  // this cover: the hub matched the frame on a 24 bit address (the commander
+  // or the motor address), which a garbled frame will not hit by chance. Not
+  // while a command is waiting for its confirmation (a resend is pending),
+  // not while the cover is moving, and not until the motor has surely stopped
+  // after our last command.
+  if (!current_valid || !stopped) {
+    return;
+  }
+  const float closure_percent = std::clamp(current_closure, 0.0f, 100.0f);
+  if (confirm_pending_ || this->current_operation != cover::COVER_OPERATION_IDLE) {
+    return;
+  }
+  uint32_t travel_ms = std::max(travel_time_open_, travel_time_close_) * 1000UL;
+  if (last_cmd != 0 && (now - last_cmd) < travel_ms + ADOPT_QUIET_MS) {
+    return;
+  }
+  float real_open_raw = 100.0f - closure_percent;  // motor space, same as the tracker
+  if (std::fabs(real_open_raw - remote_.position_tracker().getPosition()) > ADOPT_TOLERANCE) {
+    adopt_real_position_(closure_percent);
+  }
+}
+
+void IOHCCover::adopt_real_position_(float closure_percent) {
+  float real_open_raw = 100.0f - closure_percent;
+  ESP_LOGI(TAG, "%s: taking over the real position %.0f%% open (estimate was %.0f%%)",
+           LOG_STR_ARG(this->get_log_name()), real_open_raw, remote_.position_tracker().getPosition());
+  remote_.position_tracker().setPosition(real_open_raw);
+  remote_.position_tracker().stop();
   target_position_ = -1.0f;
-  cover_prefs_.putFloat("position", open_percent);
+  this->position = invert_ ? (1.0f - real_open_raw / 100.0f) : (real_open_raw / 100.0f);
+  this->current_operation = cover::COVER_OPERATION_IDLE;
+  cover_prefs_.putFloat("position", this->position);
+  this->publish_state();
+}
+
+void IOHCCover::arm_confirmation_(IOHC::RemoteButton button, int percent, float expected_closure) {
+  if (!parent_->confirm_resend_wanted()) {
+    confirm_pending_ = false;
+    return;
+  }
+  confirm_pending_ = true;
+  pending_button_ = button;
+  pending_percent_ = percent;
+  pending_expected_closure_ = std::clamp(expected_closure, 0.0f, 100.0f);
+  pending_first_ms_ = pending_sent_ms_ = now_ms();
+  pending_resends_ = 0;
+}
+
+void IOHCCover::check_confirmation_() {
+  if (!confirm_pending_) {
+    return;
+  }
+  if (!parent_->confirm_resend_wanted()) {
+    confirm_pending_ = false;
+    return;
+  }
+  uint32_t now = now_ms();
+  uint32_t travel_ms = std::max(travel_time_open_, travel_time_close_) * 1000UL;
+  if ((now - pending_sent_ms_) < CONFIRM_WINDOW_MS + travel_ms) {
+    return;
+  }
+  if (!parent_->status_feedback_available()) {
+    ESP_LOGI(TAG, "%s: no motor status heard for 6 hours, so nothing confirms commands: not resending",
+             LOG_STR_ARG(this->get_log_name()));
+    confirm_pending_ = false;
+    return;
+  }
+  if (pending_resends_ >= MAX_RESENDS) {
+    ESP_LOGW(TAG, "%s: command not confirmed after %u resend(s), expected %.0f%% closed. Giving up.",
+             LOG_STR_ARG(this->get_log_name()), static_cast<unsigned>(pending_resends_), pending_expected_closure_);
+    confirm_pending_ = false;
+    return;
+  }
+  pending_resends_++;
+  ESP_LOGI(TAG, "%s: no matching status within %.0f s, sending the command again (resend %u of %u)",
+           LOG_STR_ARG(this->get_log_name()), (now - pending_sent_ms_) / 1000.0f,
+           static_cast<unsigned>(pending_resends_), static_cast<unsigned>(MAX_RESENDS));
+  remote_.cmd_resend(pending_button_, pending_percent_);
+  pending_sent_ms_ = now;
+}
+
+void IOHCCover::update_last_rssi(float rssi_dbm) {
+  if (last_rssi_sensor_ != nullptr) {
+    last_rssi_sensor_->publish_state(rssi_dbm);
+  }
+}
+
+cover::CoverOperation IOHCCover::operation_toward_(float from_closure, float to_closure) const {
+  if (from_closure < 0.0f || to_closure < 0.0f || from_closure == to_closure)
+    return cover::COVER_OPERATION_IDLE;
+  // Closure falls toward open; Invert Direction shows the other way round.
+  const bool opening = invert_ ? (to_closure > from_closure) : (to_closure < from_closure);
+  return opening ? cover::COVER_OPERATION_OPENING : cover::COVER_OPERATION_CLOSING;
+}
+
+void IOHCCover::on_2w_report(std::optional<float> current_closure, std::optional<float> target_closure, bool moving) {
+  const float previous = last_2w_closure_;
+  if (current_closure.has_value()) {
+    const float closure = std::clamp(*current_closure, 0.0f, 100.0f);
+    // closure (0=open/100=closed) -> HA (0=closed/1=open), mirrored by
+    // Invert Direction like control().
+    this->position = invert_ ? (closure / 100.0f) : (1.0f - closure / 100.0f);
+    cover_prefs_.putFloat("position", this->position);
+    // A decoded position is the observation the prediction stood in for.
+    predicted_2w_target_ = -1.0f;
+  }
+  const float target = target_closure.has_value() ? std::clamp(*target_closure, 0.0f, 100.0f) : predicted_2w_target_;
+  const float current = current_closure.has_value() ? std::clamp(*current_closure, 0.0f, 100.0f) : -1.0f;
+
+  if (!moving) {
+    this->current_operation = cover::COVER_OPERATION_IDLE;
+  } else if (target >= 0.0f && current >= 0.0f && target != current) {
+    // Travelling toward a target it reports, from a position it reports.
+    this->current_operation = operation_toward_(current, target);
+  } else if (target >= 0.0f && current < 0.0f) {
+    // Moving, live position withheld: from the last position seen.
+    if (previous != target)
+      this->current_operation = operation_toward_(previous, target);
+  } else if (current >= 0.0f) {
+    // No target, or still its pre-command target: the direction follows a
+    // real change of position, IDLE until there is one.
+    this->current_operation = operation_toward_(previous, current);
+  }
+  if (current >= 0.0f)
+    last_2w_closure_ = current;
+  stop_pending_ = false;
+  target_position_ = -1.0f;
+  ESP_LOGD(TAG, "%s: Two-Way report, %.0f%% open, %s", LOG_STR_ARG(this->get_log_name()), this->position * 100.0f,
+           this->current_operation == cover::COVER_OPERATION_OPENING   ? "opening"
+           : this->current_operation == cover::COVER_OPERATION_CLOSING ? "closing"
+                                                                        : "idle");
+  this->publish_state();
+}
+
+void IOHCCover::on_battery_level(uint8_t level) {
+  // A mains motor reports no level: both entities stay without a state.
+  if (level == 0 || level > 3)
+    return;
+  if (battery_low_sensor_ != nullptr)
+    battery_low_sensor_->publish_state(level == 1);
+  if (battery_state_sensor_ != nullptr)
+    battery_state_sensor_->publish_state(level == 1 ? "Low" : (level == 2 ? "Medium" : "High"));
+}
+
+void IOHCCover::on_2w_command_failed(bool was_stop) {
+  if (was_stop && stop_pending_) {
+    // The stop did not get through: the movement it replaced goes on.
+    this->current_operation = stop_replaced_operation_;
+  } else {
+    this->current_operation = cover::COVER_OPERATION_IDLE;
+  }
+  stop_pending_ = false;
+  predicted_2w_target_ = -1.0f;
   this->publish_state();
 }
 
 void IOHCCover::set_mode(Mode mode) {
+  // One-Way estimates from its tracker: start it from the shown
+  // position, or loop() would publish whatever the tracker held before.
+  if (mode == Mode::POSITION && mode_ != Mode::POSITION) {
+    float raw_position = invert_ ? (1.0f - this->position) : this->position;
+    remote_.position_tracker().setPosition(raw_position * 100.0f);
+    remote_.position_tracker().stop();
+    target_position_ = -1.0f;
+  }
   mode_ = mode;
   cover_prefs_.putUChar("mode", static_cast<uint8_t>(mode));
 }
@@ -130,6 +366,7 @@ void IOHCCover::apply_travel_times_() {
 }
 
 void IOHCCover::loop() {
+  this->check_confirmation_();
   if (mode_ != Mode::POSITION)
     return; // MY/TWO_WAY don't tick a time-based position estimate
 
@@ -170,8 +407,11 @@ void IOHCCover::loop() {
     return;
 
   this->position = pos;
-  if (now_idle)
+  if (now_idle) {
     this->current_operation = cover::COVER_OPERATION_IDLE;
+    // The estimate settled: keep it as the last known position.
+    cover_prefs_.putFloat("position", this->position);
+  }
   this->publish_state();
 }
 
@@ -179,7 +419,7 @@ void IOHCCover::dump_config() {
   LOG_COVER("", "Somfy IOHC Cover", this);
   ESP_LOGCONFIG(TAG, "  Paired: %s", remote_.is_paired() ? "yes" : "no");
   const char *mode_name =
-      mode_ == Mode::POSITION ? "Position" : mode_ == Mode::MY ? "Open / My / Close" : "Two-Way (Experimental)";
+      mode_ == Mode::POSITION ? "One-Way" : "Two-Way";
   ESP_LOGCONFIG(TAG, "  Mode: %s", mode_name);
   ESP_LOGCONFIG(TAG, "  Invert Direction: %s", invert_ ? "yes" : "no");
   ESP_LOGCONFIG(TAG, "  Travel time open/close: %lus / %lus", travel_time_open_, travel_time_close_);
@@ -187,7 +427,7 @@ void IOHCCover::dump_config() {
 
 cover::CoverTraits IOHCCover::get_traits() {
   auto traits = cover::CoverTraits();
-  // Traits stay constant across all 3 modes (position support always on) so
+  // Traits stay constant across both modes (position support always on) so
   // switching modes at runtime doesn't require HA to re-discover the entity.
   traits.set_is_assumed_state(true);
   traits.set_supports_position(true);
@@ -198,45 +438,54 @@ cover::CoverTraits IOHCCover::get_traits() {
 
 void IOHCCover::press_my() {
   remote_.cmd(IOHC::RemoteButton::Vent);
-  if (mode_ == Mode::MY) {
-    this->position = 0.5f;
-    cover_prefs_.putFloat("position", 0.5f);
-  } else {
-    target_position_ = -1.0f;
-  }
+  // No known target position (My goes to a stored favorite, not a percentage
+  // we commanded), so there is nothing to clamp the travel-time estimate to.
+  target_position_ = -1.0f;
   this->current_operation = cover::COVER_OPERATION_IDLE;
   this->publish_state();
 }
 
 void IOHCCover::press_prog2w() {
-  if (!has_motor_address_) {
-    ESP_LOGW(TAG, "Program (2W) pressed but this cover has no motor_address configured - see README's Real "
-                  "position feedback section for how to look it up. Refusing to arm (will not listen for just "
-                  "any DISCOVER broadcast).");
+  // laberning/home_io_control's two pairing routes: a declared device is
+  // paired by its address (pair_device), the key exchange straight to the
+  // motor during its pairing window; only a cover without a motor_address
+  // falls back to Discover & Pair. Somfy io motors already paired to another
+  // hub do not answer a discovery, even with their window open.
+  if (has_motor_address_) {
+    char hex[7];
+    snprintf(hex, sizeof(hex), "%02x%02x%02x", motor_address_[0], motor_address_[1], motor_address_[2]);
+    ESP_LOGI(TAG, "%s: Program (2W) pairs motor %s by its address; its pairing window must be open",
+             LOG_STR_ARG(this->get_log_name()), hex);
+    parent_->controller2w().pair_device(hex);
     return;
   }
-  parent_->controller2w().arm_bonding(motor_address_, this);
+  ESP_LOGI(TAG, "%s: Program (2W) without a motor_address: searching (Discover & Pair)",
+           LOG_STR_ARG(this->get_log_name()));
+  parent_->controller2w().discover_and_pair();
 }
 
 void IOHCCover::control(const cover::CoverCall &call) {
   if (mode_ == Mode::TWO_WAY) {
-    // Phase 3d - real 2W command, only possible once this motor has
-    // actually bonded via arm_bonding(). The corrected, controller-initiated
-    // bonding sequence and crypto (Finding 20 onward) have been validated
-    // against real captured frames, but this bridge's own Program (2W)
-    // attempt has never yet completed a full bonding cycle on real hardware
-    // (Findings 21/23/25/26 - repeated real tests, always zero 0x29 reply) -
-    // see IOHCController2W::send_command()'s own bonded check for the
-    // actual gate, which is why every command here still refuses in
-    // practice. Same main-byte formula as 1W (Finding 11), reused rather
-    // than re-derived.
+    // 2W command under this bridge's system key. The motor must hold that
+    // key (paired with Program (2W) or the pair_device action); same
+    // main-byte formula as 1W (Finding 11).
     if (!has_motor_address_) {
       ESP_LOGW(TAG, "Two-Way mode selected but this cover has no motor_address configured - refusing");
       return;
     }
     uint8_t main0, main1 = 0x00;
+    // The shown closure (motor space) the predicted direction starts from.
+    const float shown_closure =
+        last_2w_closure_ >= 0.0f ? last_2w_closure_
+                                 : 100.0f - (invert_ ? (1.0f - this->position) : this->position) * 100.0f;
     if (call.get_stop()) {
       main0 = 0xD2;
+      // apply_optimistic_stop(): shown at rest at once; a failed stop gives
+      // the movement back.
+      stop_replaced_operation_ = this->current_operation;
+      stop_pending_ = true;
+      predicted_2w_target_ = -1.0f;
+      this->current_operation = cover::COVER_OPERATION_IDLE;
     } else if (call.get_position().has_value()) {
       int percent = static_cast<int>(lroundf(*call.get_position() * 100.0f));
       // Same Invert Direction handling as the 1W path below - flip to
@@ -249,26 +498,28 @@ void IOHCCover::control(const cover::CoverCall &call) {
       } else {
         main0 = static_cast<uint8_t>((100 - raw_percent) * 2);
       }
+      // apply_optimistic_target(): the direction toward the commanded
+      // target shows at once, until a report supersedes it.
+      predicted_2w_target_ = static_cast<float>(100 - std::clamp(raw_percent, 0, 100));
+      stop_pending_ = false;
+      this->current_operation = operation_toward_(shown_closure, predicted_2w_target_);
     } else {
       return;
     }
-    parent_->controller2w().send_command(motor_address_, main0, main1, this);
+    this->publish_state();
+    parent_->controller2w().send_command(motor_address_, low_power_2w_, main0, main1, this);
     return;
   }
 
   if (call.get_stop()) {
+    confirm_pending_ = false;
     remote_.cmd(IOHC::RemoteButton::Stop);
-    if (mode_ == Mode::MY) {
-      this->position = 0.5f;
-      cover_prefs_.putFloat("position", 0.5f);
-    } else {
-      target_position_ = -1.0f;
-      // tracker.getPosition() is raw/motor-space (see loop()'s own
-      // comment) - needs the same HA-space conversion before persisting,
-      // or an inverted cover's stored position silently ends up wrong.
-      float raw = remote_.position_tracker().getPosition() / 100.0f;
-      cover_prefs_.putFloat("position", invert_ ? (1.0f - raw) : raw);
-    }
+    target_position_ = -1.0f;
+    // tracker.getPosition() is raw/motor-space (see loop()'s own
+    // comment) - needs the same HA-space conversion before persisting,
+    // or an inverted cover's stored position silently ends up wrong.
+    float raw = remote_.position_tracker().getPosition() / 100.0f;
+    cover_prefs_.putFloat("position", invert_ ? (1.0f - raw) : raw);
     this->current_operation = cover::COVER_OPERATION_IDLE;
     this->publish_state();
     return;
@@ -280,35 +531,6 @@ void IOHCCover::control(const cover::CoverCall &call) {
   float target = *call.get_position(); // 0 (closed) .. 1 (open)
   int percent = static_cast<int>(lroundf(target * 100.0f));
 
-  if (mode_ == Mode::MY) {
-    // 3 discrete states, any intermediate request maps to the "My"/favorite
-    // position. Unlike RTS (where My and Stop are genuinely the same
-    // physical button), IO's real "My" is a distinct command (Vent,
-    // main=0xd8) from Stop (main=0xd2) - confirmed via a live capture of a
-    // real TaHoma "My" press. Stop only does something while the motor is
-    // actively moving, which is why this previously did nothing when the
-    // cover was already idle. The dedicated Stop button above (call.get_stop())
-    // still sends real Stop, for interrupting an in-progress move.
-    // this->position always echoes back exactly what was requested,
-    // regardless of Invert Direction - it's HA-facing, and what the user
-    // asked for is correct either way. Only which RemoteButton actually
-    // gets sent to the motor flips.
-    if (percent >= 100) {
-      remote_.cmd(invert_ ? IOHC::RemoteButton::Close : IOHC::RemoteButton::Open);
-      this->position = 1.0f;
-    } else if (percent <= 0) {
-      remote_.cmd(invert_ ? IOHC::RemoteButton::Open : IOHC::RemoteButton::Close);
-      this->position = 0.0f;
-    } else {
-      remote_.cmd(IOHC::RemoteButton::Vent); // direction-agnostic, no invert needed
-      this->position = 0.5f;
-    }
-    cover_prefs_.putFloat("position", this->position);
-    this->current_operation = cover::COVER_OPERATION_IDLE;
-    this->publish_state();
-    return;
-  }
-
   // Mode::POSITION. target_position_ and target_raw_opening_ are
   // deliberately kept in raw/motor space throughout (matching
   // tracker.getPosition(), which follows whichever RemoteButton actually
@@ -316,21 +538,26 @@ void IOHCCover::control(const cover::CoverCall &call) {
   // directly. current_operation and the persisted "position" stay in HA
   // space (percent, unconverted) since both are user-facing.
   if (percent >= 100) {
-    remote_.cmd(invert_ ? IOHC::RemoteButton::Close : IOHC::RemoteButton::Open);
+    IOHC::RemoteButton sent = invert_ ? IOHC::RemoteButton::Close : IOHC::RemoteButton::Open;
+    remote_.cmd(sent);
     target_position_ = invert_ ? 0.0f : 100.0f;
     target_raw_opening_ = !invert_;
     this->current_operation = cover::COVER_OPERATION_OPENING;
+    arm_confirmation_(sent, -1, 100.0f - target_position_);
   } else if (percent <= 0) {
-    remote_.cmd(invert_ ? IOHC::RemoteButton::Open : IOHC::RemoteButton::Close);
+    IOHC::RemoteButton sent = invert_ ? IOHC::RemoteButton::Open : IOHC::RemoteButton::Close;
+    remote_.cmd(sent);
     target_position_ = invert_ ? 100.0f : 0.0f;
     target_raw_opening_ = invert_;
     this->current_operation = cover::COVER_OPERATION_CLOSING;
+    arm_confirmation_(sent, -1, 100.0f - target_position_);
   } else {
     float current_raw = remote_.position_tracker().getPosition();
     float current_ha = invert_ ? (100.0f - current_raw) : current_raw;
     int raw_percent = invert_ ? (100 - percent) : percent;
     remote_.cmd(IOHC::RemoteButton::Position, raw_percent);
     target_position_ = static_cast<float>(raw_percent);
+    arm_confirmation_(IOHC::RemoteButton::Position, raw_percent, 100.0f - target_position_);
     // Mirrors the same comparison iohc_remote1w.cpp's own Position case
     // uses internally to decide startOpening()/startClosing() on the
     // tracker (raw_percent vs the tracker's own pre-command raw

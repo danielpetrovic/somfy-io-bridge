@@ -75,6 +75,13 @@ namespace IOHC {
             // actually arrived on (iohcRadio::receive() reads that array to
             // set iohcPacket::frequency).
             void retune(uint32_t freq_hz);
+            // Takes a receiver out of a stuck PREAMBLE state: a retune while
+            // receiving leaves the chip's PreambleDetect flag latched, and
+            // the DIO4 interrupt is rising-edge only, so nothing ever ends
+            // that state by itself and the cooperative hop (which refuses to
+            // move during PREAMBLE) freezes on one channel. Cycles standby ->
+            // RX once and clears the flags. No-op while transmitting.
+            void recover_rx();
             void send(iohcPacket *packet);
             void send(std::vector<iohcPacket*>&iohcTx);
             static void setRadioState(RadioState newState);
@@ -82,6 +89,11 @@ namespace IOHC {
             volatile static RadioState radioState;
             static void tickerCounter(iohcRadio *radio);
             static volatile bool txComplete;
+            // Reception counters, counted in the interrupt since boot: preambles
+            // detected, and complete frames (the chip signals one only when its
+            // CRC is right; a frame with a bad CRC leaves only its preamble).
+            static volatile uint32_t preambles_detected;
+            static volatile uint32_t frames_completed;
             //static void setPreambleLength(uint16_t preambleLen);
 
             // Minimum gap enforced between the start of one queued send batch
@@ -91,6 +103,12 @@ namespace IOHC {
             // still cooling down gets retried automatically once it elapses,
             // rather than only being drained by the next unrelated send().
             void startQueuedSend();
+
+            // Nothing transmitting and nothing waiting to: a retune now cannot
+            // land in the middle of a transmission.
+            bool tx_idle() const {
+                return radioState != RadioState::TX && packets2send.empty() && sendQueue.empty();
+            }
 
         private:
             iohcRadio();
