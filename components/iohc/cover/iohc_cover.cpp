@@ -26,6 +26,11 @@ static constexpr uint32_t CONFIRM_WINDOW_MS = 60000;      // plus the travel tim
 static constexpr uint8_t MAX_RESENDS = 2;
 static constexpr float ADOPT_TOLERANCE = 3.0f;            // percent
 static constexpr uint32_t ADOPT_QUIET_MS = 30000;         // after the travel time since our last command
+// Two-Way: a command the motor answered none of the tries is sent again after
+// this delay, at most MAX_RESENDS times; a report within this closure of the
+// command's target shows it arrived.
+static constexpr uint32_t RESEND_2W_DELAY_MS = 30000;
+static constexpr float RESEND_2W_TARGET_TOLERANCE = 1.0f;  // percent
 
 static uint32_t now_ms() { return static_cast<uint32_t>(esp_timer_get_time() / 1000); }
 
@@ -282,6 +287,24 @@ void IOHCCover::on_2w_report(std::optional<float> current_closure, std::optional
   }
   if (current >= 0.0f)
     last_2w_closure_ = current;
+  // Confirm And Resend: a report that shows the last command arrived (a stop
+  // at rest, or the command's target as the motor's target or position), or a
+  // motor that is moving (whoever moved it, a remote included), drops a
+  // pending resend: the old command is never sent over a newer movement.
+  if (resend_2w_armed_) {
+    const bool stop_done = last_2w_target_ < 0.0f && !moving;
+    // Only what the motor reports counts, never our own prediction.
+    const float reported_target = target_closure.has_value() ? std::clamp(*target_closure, 0.0f, 100.0f) : -1.0f;
+    const bool target_seen =
+        last_2w_target_ >= 0.0f &&
+        ((reported_target >= 0.0f && std::fabs(reported_target - last_2w_target_) <= RESEND_2W_TARGET_TOLERANCE) ||
+         (current >= 0.0f && std::fabs(current - last_2w_target_) <= RESEND_2W_TARGET_TOLERANCE));
+    if (stop_done || target_seen || moving) {
+      ESP_LOGI(TAG, "%s: the motor reports %s, resend dropped", LOG_STR_ARG(this->get_log_name()),
+               (stop_done || target_seen) ? "the last command" : "a movement");
+      cancel_2w_resend_();
+    }
+  }
   stop_pending_ = false;
   target_position_ = -1.0f;
   ESP_LOGD(TAG, "%s: Two-Way report, %.0f%% open, %s", LOG_STR_ARG(this->get_log_name()), this->position * 100.0f,
@@ -301,7 +324,7 @@ void IOHCCover::on_battery_level(uint8_t level) {
     battery_state_sensor_->publish_state(level == 1 ? "Low" : (level == 2 ? "Medium" : "High"));
 }
 
-void IOHCCover::on_2w_command_failed(bool was_stop) {
+void IOHCCover::on_2w_command_failed(bool was_stop, bool no_response) {
   if (was_stop && stop_pending_) {
     // The stop did not get through: the movement it replaced goes on.
     this->current_operation = stop_replaced_operation_;
@@ -311,6 +334,68 @@ void IOHCCover::on_2w_command_failed(bool was_stop) {
   stop_pending_ = false;
   predicted_2w_target_ = -1.0f;
   this->publish_state();
+
+  // Confirm And Resend: a command the motor answered none of the tries goes
+  // out again later. A refusal is an answer and is not resent.
+  if (!no_response || mode_ != Mode::TWO_WAY || !parent_->confirm_resend_wanted()) {
+    cancel_2w_resend_();
+    return;
+  }
+  if (resends_2w_ >= MAX_RESENDS) {
+    ESP_LOGW(TAG, "%s: Two-Way command still unanswered after %u resends, giving up",
+             LOG_STR_ARG(this->get_log_name()), static_cast<unsigned>(resends_2w_));
+    cancel_2w_resend_();
+    return;
+  }
+  resend_2w_armed_ = true;
+  resend_2w_due_ms_ = now_ms() + RESEND_2W_DELAY_MS;
+  ESP_LOGI(TAG, "%s: Two-Way command unanswered, resending in %lus (%u/%u)", LOG_STR_ARG(this->get_log_name()),
+           static_cast<unsigned long>(RESEND_2W_DELAY_MS / 1000), static_cast<unsigned>(resends_2w_ + 1),
+           static_cast<unsigned>(MAX_RESENDS));
+}
+
+void IOHCCover::cancel_2w_resend_() {
+  resend_2w_armed_ = false;
+  resend_2w_due_ms_ = 0;
+}
+
+void IOHCCover::check_2w_resend_() {
+  if (!resend_2w_armed_)
+    return;
+  if (mode_ != Mode::TWO_WAY || !parent_->confirm_resend_wanted()) {
+    cancel_2w_resend_();
+    return;
+  }
+  if (static_cast<int32_t>(now_ms() - resend_2w_due_ms_) < 0)
+    return;
+  resend_2w_armed_ = false;
+  resends_2w_++;
+  ESP_LOGI(TAG, "%s: resending the Two-Way command (%u/%u)", LOG_STR_ARG(this->get_log_name()),
+           static_cast<unsigned>(resends_2w_), static_cast<unsigned>(MAX_RESENDS));
+  send_2w_(last_2w_main0_, last_2w_main1_, last_2w_target_);
+}
+
+void IOHCCover::send_2w_(uint8_t main0, uint8_t main1, float target_closure) {
+  if (target_closure < 0.0f) {
+    // apply_optimistic_stop(): shown at rest at once; a failed stop gives
+    // the movement back.
+    stop_replaced_operation_ = this->current_operation;
+    stop_pending_ = true;
+    predicted_2w_target_ = -1.0f;
+    this->current_operation = cover::COVER_OPERATION_IDLE;
+  } else {
+    // The shown closure (motor space) the predicted direction starts from.
+    const float shown_closure =
+        last_2w_closure_ >= 0.0f ? last_2w_closure_
+                                 : 100.0f - (invert_ ? (1.0f - this->position) : this->position) * 100.0f;
+    // apply_optimistic_target(): the direction toward the commanded
+    // target shows at once, until a report supersedes it.
+    predicted_2w_target_ = target_closure;
+    stop_pending_ = false;
+    this->current_operation = operation_toward_(shown_closure, predicted_2w_target_);
+  }
+  this->publish_state();
+  parent_->controller2w().send_command(motor_address_, low_power_2w_, main0, main1, this);
 }
 
 void IOHCCover::set_mode(Mode mode) {
@@ -322,6 +407,8 @@ void IOHCCover::set_mode(Mode mode) {
     remote_.position_tracker().stop();
     target_position_ = -1.0f;
   }
+  if (mode != Mode::TWO_WAY)
+    cancel_2w_resend_();
   mode_ = mode;
   cover_prefs_.putUChar("mode", static_cast<uint8_t>(mode));
 }
@@ -367,6 +454,7 @@ void IOHCCover::apply_travel_times_() {
 
 void IOHCCover::loop() {
   this->check_confirmation_();
+  this->check_2w_resend_();
   if (mode_ != Mode::POSITION)
     return; // MY/TWO_WAY don't tick a time-based position estimate
 
@@ -474,18 +562,10 @@ void IOHCCover::control(const cover::CoverCall &call) {
       return;
     }
     uint8_t main0, main1 = 0x00;
-    // The shown closure (motor space) the predicted direction starts from.
-    const float shown_closure =
-        last_2w_closure_ >= 0.0f ? last_2w_closure_
-                                 : 100.0f - (invert_ ? (1.0f - this->position) : this->position) * 100.0f;
+    float target_closure;
     if (call.get_stop()) {
       main0 = 0xD2;
-      // apply_optimistic_stop(): shown at rest at once; a failed stop gives
-      // the movement back.
-      stop_replaced_operation_ = this->current_operation;
-      stop_pending_ = true;
-      predicted_2w_target_ = -1.0f;
-      this->current_operation = cover::COVER_OPERATION_IDLE;
+      target_closure = -1.0f;
     } else if (call.get_position().has_value()) {
       int percent = static_cast<int>(lroundf(*call.get_position() * 100.0f));
       // Same Invert Direction handling as the 1W path below - flip to
@@ -498,16 +578,17 @@ void IOHCCover::control(const cover::CoverCall &call) {
       } else {
         main0 = static_cast<uint8_t>((100 - raw_percent) * 2);
       }
-      // apply_optimistic_target(): the direction toward the commanded
-      // target shows at once, until a report supersedes it.
-      predicted_2w_target_ = static_cast<float>(100 - std::clamp(raw_percent, 0, 100));
-      stop_pending_ = false;
-      this->current_operation = operation_toward_(shown_closure, predicted_2w_target_);
+      target_closure = static_cast<float>(100 - std::clamp(raw_percent, 0, 100));
     } else {
       return;
     }
-    this->publish_state();
-    parent_->controller2w().send_command(motor_address_, low_power_2w_, main0, main1, this);
+    // A new command: Confirm And Resend starts over for it.
+    cancel_2w_resend_();
+    resends_2w_ = 0;
+    last_2w_main0_ = main0;
+    last_2w_main1_ = main1;
+    last_2w_target_ = target_closure;
+    send_2w_(main0, main1, target_closure);
     return;
   }
 

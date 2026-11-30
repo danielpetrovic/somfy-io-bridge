@@ -98,8 +98,8 @@ class IOHCComponent : public Component {
   // Ends a plan set by set_hop_plan(): back to idle listening.
   void release_hop_plan();
 
-  // Confirm-and-resend (see IOHCCover::arm_confirmation_()): while on, received
-  // frames are decoded even when the debug switch above is off, because the
+  // Confirm And Resend, both modes (see IOHCCover::arm_confirmation_() for
+  // One-Way and IOHCCover::on_2w_command_failed() for Two-Way). For One-Way the
   // confirmation of a command is a motor's overheard status answer.
   void set_confirm_resend_wanted(bool wanted) { confirm_resend_wanted_ = wanted; }
   bool confirm_resend_wanted() const { return confirm_resend_wanted_; }

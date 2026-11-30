@@ -1307,13 +1307,13 @@ namespace IOHC {
         if (answered && exchange_.reply_cmd == CMD_ERROR_RESP) {
             ESP_LOGW(TAG, "2W command to %s refused with 0x%02X", buf,
                      exchange_.reply_len > 0 ? exchange_.reply_data[0] : 0);
-            if (s.cover != nullptr) s.cover->on_2w_command_failed(exchange_.is_stop);
+            if (s.cover != nullptr) s.cover->on_2w_command_failed(exchange_.is_stop, /*no_response=*/false);
             schedule_poll_failure_(s, exchange_.saw_challenge);
             return;
         }
         if (outcome == ExchangeOutcome::FAILED) {
             ESP_LOGW(TAG, "Command 0x00 failed for device %s: no valid response (tries=%u)", buf, exchange_.tries);
-            if (s.cover != nullptr) s.cover->on_2w_command_failed(exchange_.is_stop);
+            if (s.cover != nullptr) s.cover->on_2w_command_failed(exchange_.is_stop, /*no_response=*/true);
             schedule_poll_failure_(s, exchange_.saw_challenge);
             return;
         }
