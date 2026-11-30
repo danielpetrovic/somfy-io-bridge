@@ -147,10 +147,10 @@ class IOHCCover : public cover::Cover, public Component {
   void on_2w_report(std::optional<float> current_closure, std::optional<float> target_closure, bool moving);
   // A Two-Way command did not get through: its predicted movement is withdrawn
   // (rollback_optimistic()); a failed stop gives back the movement it replaced.
-  // `no_response`: the motor answered none of the tries (as opposed to
-  // refusing the command with an error code); with Confirm And Resend on,
-  // such a command is sent again (see check_2w_resend_()).
-  void on_2w_command_failed(bool was_stop, bool no_response);
+  // `resendable`: the motor answered none of the tries, or answered "session
+  // interrupted" (as opposed to really refusing the command); with Confirm
+  // And Resend on, such a command is sent again (see check_2w_resend_()).
+  void on_2w_command_failed(bool was_stop, bool resendable);
 
   // Passive 2W status (cmd 0x04 answer of a motor, overheard while another
   // controller such as TaHoma polls it; see IOHCComponent::on_receive()).
@@ -234,7 +234,7 @@ class IOHCCover : public cover::Cover, public Component {
 
   // Confirm And Resend, Two-Way: the last 2W command (main bytes and the
   // closure it asks for, -1 for a stop), and a resend scheduled after a
-  // command the motor did not answer at all. A newer command, a report that
+  // command the motor did not answer at all or answered "session interrupted". A newer command, a report that
   // shows the command arrived, One-Way mode or the switch turned off drop it.
   void send_2w_(uint8_t main0, uint8_t main1, float target_closure);
   void check_2w_resend_();

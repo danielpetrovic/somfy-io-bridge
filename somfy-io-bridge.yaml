@@ -22,7 +22,7 @@ esphome:
   min_version: 2026.11.0
   project:
     name: "danielpetrovic.Somfy IO Bridge"
-    version: "2.0.0-resend1"
+    version: "2.0.0-resend2"
   # The vendored radio stack talks to the SX1276 directly via Arduino's SPI
   # library, and the 1W pairing/command layer persists bonded remote
   # identities via Arduino's Preferences (NVS) library. Neither gets picked
@@ -466,11 +466,11 @@ switch:
       - logger.set_level: {level: INFO, tag: iohc.controller2w}
   # Confirm And Resend, for covers in both modes.
   # Two-Way: a command the motor answered none of its tries (the log says
-  # "no valid response") is sent again 30 s later, at most twice. A newer
-  # command, a report that shows the command arrived or that the motor is
-  # moving (a remote press included), switching the cover to One-Way or
-  # turning this off drops the resend. A command the motor refuses
-  # with an error code is an answer and is not resent.
+  # "no valid response") or answered "session interrupted" (refused with 0x70
+  # to 0x77) is sent again 30 s later, at most twice. A newer command, a
+  # report that shows the command arrived or that the motor is moving (a
+  # remote press included), switching the cover to One-Way or turning this
+  # off drops the resend. Any other refusal is an answer and is not resent.
   # One-Way: a 1W command gets no reply, but the motor's status answer
   # (overheard when TaHoma polls it, about 35 s after the command) carries its
   # real position. With this on, every Open/Close/Position waits for a status

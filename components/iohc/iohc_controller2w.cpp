@@ -139,6 +139,12 @@ namespace IOHC {
     static constexpr uint8_t CMD_GET_NAME_RESP = 0x51;
     static constexpr uint8_t CMD_SET_CONFIG1 = 0x6F;
     static constexpr uint8_t CMD_ERROR_RESP = 0xFE;
+    // DATA[0] of a CMD_ERROR_RESP: result code in bits [7:3], execution state
+    // in bits [2:0] (laberning's ERROR_RESP_CODE_SHIFT). Code 14 is "session
+    // interrupted" (RESULT_SESSION_INTERRUPTED 0x70): the exchange was cut off
+    // and the command not carried out, unlike a real refusal.
+    static constexpr uint8_t ERROR_RESP_CODE_SHIFT = 3;
+    static constexpr uint8_t ERROR_CODE_SESSION_INTERRUPTED = 14;
 
     static constexpr uint8_t POS_STOP = 0xD2;
     static constexpr uint8_t POS_FAVORITE = 0xD8;
@@ -1305,15 +1311,18 @@ namespace IOHC {
         addr_str(exchange_.dst, buf);
         const bool answered = outcome == ExchangeOutcome::SUCCESS_WITH_RESPONSE;
         if (answered && exchange_.reply_cmd == CMD_ERROR_RESP) {
-            ESP_LOGW(TAG, "2W command to %s refused with 0x%02X", buf,
-                     exchange_.reply_len > 0 ? exchange_.reply_data[0] : 0);
-            if (s.cover != nullptr) s.cover->on_2w_command_failed(exchange_.is_stop, /*no_response=*/false);
+            const uint8_t error = exchange_.reply_len > 0 ? exchange_.reply_data[0] : 0;
+            ESP_LOGW(TAG, "2W command to %s refused with 0x%02X", buf, error);
+            // Confirm And Resend: an interrupted session is resent like a
+            // command without an answer; a real refusal is not.
+            const bool interrupted = (error >> ERROR_RESP_CODE_SHIFT) == ERROR_CODE_SESSION_INTERRUPTED;
+            if (s.cover != nullptr) s.cover->on_2w_command_failed(exchange_.is_stop, /*resendable=*/interrupted);
             schedule_poll_failure_(s, exchange_.saw_challenge);
             return;
         }
         if (outcome == ExchangeOutcome::FAILED) {
             ESP_LOGW(TAG, "Command 0x00 failed for device %s: no valid response (tries=%u)", buf, exchange_.tries);
-            if (s.cover != nullptr) s.cover->on_2w_command_failed(exchange_.is_stop, /*no_response=*/true);
+            if (s.cover != nullptr) s.cover->on_2w_command_failed(exchange_.is_stop, /*resendable=*/true);
             schedule_poll_failure_(s, exchange_.saw_challenge);
             return;
         }

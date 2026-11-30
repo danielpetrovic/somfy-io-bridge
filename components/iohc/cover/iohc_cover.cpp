@@ -26,7 +26,8 @@ static constexpr uint32_t CONFIRM_WINDOW_MS = 60000;      // plus the travel tim
 static constexpr uint8_t MAX_RESENDS = 2;
 static constexpr float ADOPT_TOLERANCE = 3.0f;            // percent
 static constexpr uint32_t ADOPT_QUIET_MS = 30000;         // after the travel time since our last command
-// Two-Way: a command the motor answered none of the tries is sent again after
+// Two-Way: a command the motor answered none of the tries, or answered
+// "session interrupted", is sent again after
 // this delay, at most MAX_RESENDS times; a report within this closure of the
 // command's target shows it arrived.
 static constexpr uint32_t RESEND_2W_DELAY_MS = 30000;
@@ -324,7 +325,7 @@ void IOHCCover::on_battery_level(uint8_t level) {
     battery_state_sensor_->publish_state(level == 1 ? "Low" : (level == 2 ? "Medium" : "High"));
 }
 
-void IOHCCover::on_2w_command_failed(bool was_stop, bool no_response) {
+void IOHCCover::on_2w_command_failed(bool was_stop, bool resendable) {
   if (was_stop && stop_pending_) {
     // The stop did not get through: the movement it replaced goes on.
     this->current_operation = stop_replaced_operation_;
@@ -335,21 +336,22 @@ void IOHCCover::on_2w_command_failed(bool was_stop, bool no_response) {
   predicted_2w_target_ = -1.0f;
   this->publish_state();
 
-  // Confirm And Resend: a command the motor answered none of the tries goes
-  // out again later. A refusal is an answer and is not resent.
-  if (!no_response || mode_ != Mode::TWO_WAY || !parent_->confirm_resend_wanted()) {
+  // Confirm And Resend: a command the motor answered none of the tries, or
+  // answered "session interrupted", goes out again later. A real refusal is
+  // an answer and is not resent.
+  if (!resendable || mode_ != Mode::TWO_WAY || !parent_->confirm_resend_wanted()) {
     cancel_2w_resend_();
     return;
   }
   if (resends_2w_ >= MAX_RESENDS) {
-    ESP_LOGW(TAG, "%s: Two-Way command still unanswered after %u resends, giving up",
+    ESP_LOGW(TAG, "%s: Two-Way command still not carried out after %u resends, giving up",
              LOG_STR_ARG(this->get_log_name()), static_cast<unsigned>(resends_2w_));
     cancel_2w_resend_();
     return;
   }
   resend_2w_armed_ = true;
   resend_2w_due_ms_ = now_ms() + RESEND_2W_DELAY_MS;
-  ESP_LOGI(TAG, "%s: Two-Way command unanswered, resending in %lus (%u/%u)", LOG_STR_ARG(this->get_log_name()),
+  ESP_LOGI(TAG, "%s: Two-Way command not carried out, resending in %lus (%u/%u)", LOG_STR_ARG(this->get_log_name()),
            static_cast<unsigned long>(RESEND_2W_DELAY_MS / 1000), static_cast<unsigned>(resends_2w_ + 1),
            static_cast<unsigned>(MAX_RESENDS));
 }
