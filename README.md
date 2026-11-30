@@ -301,15 +301,20 @@ What pairing changes:
 - Per-cover Invert Direction switch, for installations where this bridge's own Open/Close convention comes out physically backwards from Home Assistant's - see [Direction inversion](#direction-inversion) above.
 - Per-cover configurable travel time (Travel Time Open/Close (1W) number entities), replacing a single fixed 25s value that couldn't fit every installation - see [Travel time](#travel-time) above.
 - 1W TX now recovers on its own if a transmission's completion is never confirmed (missed interrupt, stuck radio flag), instead of leaving the radio keyed indefinitely until power-cycled.
+- Confirm And Resend (1W) switch: when another hub (TaHoma, Connexoon) polls the motors, a One-Way command whose result is not confirmed by the overheard status answer is sent again, and the cover takes over the real position the motor reports.
 
 All of the above confirmed working against real motors, including pairing/unpairing multiple physical shutters end-to-end.
 
 **Implemented (2W, two-way):**
-- Pairing a motor to this bridge by its address, confirmed 2W commands, real position and direction, the read after boot, the optional status refresh and the coarse battery level, ported from `laberning/home_io_control` and in daily use on 14 Somfy io motors (5 mains-powered, 9 battery/solar) - see [Two-Way (2W)](#two-way-2w) above, including its known limitations.
+- Pairing a motor to this bridge by its address with `Program (2W)` (or the `pair_device` action) while its pairing window is open - the motor then holds this bridge's 2W key, see [Pairing a motor](#pairing-a-motor) above.
+- Open / Close / Stop / absolute Position (0-100%) commands, each confirmed by the motor; a command without an answer is retried, and logged as a warning if it still fails.
+- The motor's real position and direction (opening/closing) in Home Assistant, read while the motor moves until it reports itself at rest.
+- A status read 5 s after boot, so Home Assistant shows the real position after a restart, and an optional per-cover status refresh (`status_refresh_interval`) that picks up moves made with a physical remote.
+- Battery and solar motors: woken with the long preamble (`low_power: "true"`), and the Battery Low and Battery (High / Medium / Low) sensors from the level the motor reports in every status (`battery: "true"`).
+- Per-cover RSSI sensor (every frame heard from the motor, 1W or 2W; needs `motor_address`).
+- `Scan Paired Devices (2W)` button and `scan_paired_devices` action, listing every motor that holds this bridge's key.
 
-**Removed:**
-- **Target Closure sensor** - removed: a Two-Way cover reports its real position itself, and Confirm And Resend (1W) takes the overheard current position over into a One-Way cover. The `Debug Passive Decode (2W)` and `Debug Channel Hop (2W)` switches are removed too: received frames are always decoded, and the receiver always rotates over the three channels.
-- **`Open / My / Close` mode** - a third select option (three discrete states, no time tracking) ported over from the RTS bridge's own default model. Removed 2026-11-27 as unused; no install was ever confirmed running a cover in it. A cover whose saved mode was still set to it migrates to `One-Way` at its next boot.
+All of the above confirmed working against real motors: 14 Somfy io shutters (5 mains-powered, 9 battery/solar) in daily Two-Way use. The 2W engine is ported from `laberning/home_io_control` - see [Two-Way (2W)](#two-way-2w) above, including its known limitations.
 
 ## Files
 
