@@ -346,25 +346,34 @@ This bridge's own SX1276 driver and 1W layer (`iohcRadio.*`, `iohcPacket.*`, `SX
 
 ### How this repository relates to other io-homecontrol implementations
 
-If you've come across any of these separately and are wondering how they compare - and specifically, how much of this repository actually comes from `rspaargaren` versus the other two:
+If you've come across any of these separately and are wondering how they compare - and specifically, how much of this repository actually comes from `rspaargaren` versus the other two (checked November 2026):
 
 | | rspaargaren | nicolas5000 | laberning | This repo |
 |---|---|---|---|---|
 | What it is | Standalone firmware | Standalone firmware | ESPHome component | ESPHome component |
-| Install | Compile yourself | Compile yourself | ESPHome | HA's ESPHome app |
-| Talks to HA via | MQTT | MQTT/CLI | Native API | Native API |
+| Install | Compile yourself (PlatformIO) | Compile yourself (ESP-IDF) | ESPHome | HA's ESPHome app |
+| Talks to HA via | MQTT | MQTT | Native API | Native API |
+| Boards | ESP32 with SX1276, chosen at build | ESP32-S3 with SX1276 | Many ESP32 boards with SX1276, SX1262 or LR1121; VELUX at 2.4 GHz with an extra board (experimental) | One: LilyGO TTGO T3 LoRa32 868 MHz V1.6.1, with ready-made YAML (pins, OLED pages) |
+| Devices | Covers | Covers, lights, switches, locks | Covers, lights, switches, heaters, water heaters, locks (Somfy, VELUX, Atlantic, Thermor, ...) | Somfy io covers, tested on roller shutters |
 | Radio driver | Original | Original | Built on nicolas5000 | Ported from rspaargaren¹ |
-| 1W bonding | Implemented, unsupported | Passive-only² | Passive-only² | **Implemented, stable** |
-| 1W control | Implemented | Not implemented | Not implemented | **Implemented, stable** |
-| 2W bonding | Implemented, "unstable" | **Confirmed working** | **Confirmed working** | **Confirmed working** (by address) |
-| 2W control | Implemented | **Confirmed, w/ position** | **Confirmed, w/ position** | **Confirmed, w/ position** |
-| Scope | Broad - 1W+2W, OLED, web | Broad - 2W, CLI, Ethernet | Broad - multi-device, tilt | 1W stable; 2W ported from laberning³ |
+| 1W bonding | Implemented, unsupported | Passive-only² | **Implemented** (enrolls as a remote) | **Implemented, stable** |
+| 1W control | Implemented | Not implemented | **Implemented** (open, close, stop, favourite, position from travel time) | **Implemented, stable** (also Set My, Identify, the My pattern for tilting blinds, Confirm And Resend) |
+| 2W bonding | Implemented, "unstable" | **Confirmed working** | **Confirmed working** (Discover & Pair, by address, key extraction) | **Confirmed working** (by address) |
+| 2W control | Implemented | **Confirmed, w/ position** | **Confirmed, w/ position**, tilt | **Confirmed, w/ position**, battery level |
+| Keep an existing hub on the same motor | - | - | **Yes** (key extraction from TaHoma or KLF 200) | No: 2W pairing takes the motor from its hub; 1W works alongside any hub |
+| 1W and 2W on one cover | - | - | Separate: a 1W identity has its own cover entity | **One cover**: the Mode select switches One-Way/Two-Way at runtime, without reflashing |
+| Remote presses in HA | - | - | **At once** (linked remotes) | At the next status read |
+| Tested on | - | - | Many devices and boards reported by users, plus a test suite of recorded radio frames and CI | 14 Somfy io shutters (5 mains, 9 battery/solar) in daily Two-Way use on its one board |
+| Releases | Tagged (latest v1.1.0, August 2026) | None | **None**: installs follow `main`, which changes most days | **Tagged semver releases** with release notes; a version can be pinned (`@v2.0.0`) |
+| Scope | Broad - 1W+2W, OLED, web | Broad - 2W, CLI, Ethernet | Broad - many device types, radios and boards | Narrow - Somfy io covers on one board; 1W stable, 2W ported from laberning³ |
 
 ¹ Same "layered origin" pattern as laberning building on nicolas5000 - see above, not a claim this repo copies rspaargaren wholesale.
-² Only passively overhears 1W traffic (nicolas5000: to extract remote IDs/site keys; laberning: to fire HA automation events) - neither actively bonds/controls over 1W.
+² Only passively overhears 1W traffic (to extract remote IDs/site keys) - it does not bond or control over 1W.
 ³ This repo's modes are `One-Way` (1W) and `Two-Way` (2W) - see [Modes](#modes) and [Two-Way (2W)](#two-way-2w).
 
-The practical upshot: none of the three reference projects offer stable 1W bonding/control the way this one does (rspaargaren has it but disclaims support for it; the other two skip it entirely and only listen passively) - that's this project's own strongest, most-tested feature. Its 2W side is a port of `laberning/home_io_control`'s, so for 2W features beyond covers (heaters, sensors, linked remotes and more), that component is the reference.
+"-" means not compared here.
+
+The practical upshot: this bridge is the narrow one - Somfy io covers on one board, tested daily, with a configuration that works as shipped and tagged releases you can pin. `laberning/home_io_control` is the broad one - other devices, radios and boards, key extraction so an existing hub keeps working alongside, linked remotes and tilt over 2W - and new 2W work appears there first, since this bridge's 2W engine is a port of it.
 
 Only the protocol/radio-level pieces were ported from rspaargaren/iohomecontrol specifically (packet framing, CRC/AES handling, position estimation, the 1W command/pairing layer); its MQTT layer, web server, and Arduino `main.cpp` structure were not, and its 2W engine is ported from `laberning/home_io_control` instead of from rspaargaren - this repository's bridge runs entirely inside ESPHome's own component/lifecycle model.
 
