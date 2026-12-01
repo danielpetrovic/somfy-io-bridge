@@ -272,7 +272,7 @@ What pairing changes:
 
 ### In use
 
-- A command shows opening or closing at once; while the motor moves, its position is read every 3 s until it reports itself at rest. A command that gets no answer is retried (as in laberning's component) and logged as a warning if it still fails.
+- A command shows opening or closing at once; while the motor moves, its position is read every 3 s until it reports itself at rest. A command that gets no answer is retried (as in laberning's component) and logged as a warning if it still fails. With the **Confirm And Resend** switch on (the default), such a command, or one the motor answers with "session interrupted" (refused with 0x70 to 0x77), is sent again 30 s later, at most twice; a newer command, a report that shows the command arrived or that the motor is moving (a remote press included), One-Way mode or the switch turned off drops the resend. Any other refusal is an answer and is not resent.
 - Each Two-Way cover is read 5 s after boot, so Home Assistant shows its real position after a restart.
 - `battery: "true"` (per cover) adds a **Battery Low** binary sensor (device class battery, so low-battery notifications pick it up) and a **Battery** text sensor (High / Medium / Low, as the TaHoma app shows it), from the coarse level a battery or solar motor puts in every status reply and status update. Nothing extra is sent. A mains motor reports no level; its entities then stay without a state and the log says so once. Every `Device ...: stopped/moving` log line shows `battery=`.
 - `status_refresh_interval` (per cover, off by default, at least `1min`) reads the motor whenever it has reported nothing for that long, so a move made with a physical remote shows up within the interval. `5min` suits a mains motor; a battery motor is woken by every read, so use an hour or more, or leave it off.
@@ -301,7 +301,7 @@ What pairing changes:
 - Per-cover Invert Direction switch, for installations where this bridge's own Open/Close convention comes out physically backwards from Home Assistant's - see [Direction inversion](#direction-inversion) above.
 - Per-cover configurable travel time (Travel Time Open/Close (1W) number entities), replacing a single fixed 25s value that couldn't fit every installation - see [Travel time](#travel-time) above.
 - 1W TX now recovers on its own if a transmission's completion is never confirmed (missed interrupt, stuck radio flag), instead of leaving the radio keyed indefinitely until power-cycled.
-- Confirm And Resend (1W) switch: when another hub (TaHoma, Connexoon) polls the motors, a One-Way command whose result is not confirmed by the overheard status answer is sent again, and the cover takes over the real position the motor reports.
+- Confirm And Resend switch (One-Way part): when another hub (TaHoma, Connexoon) polls the motors, a One-Way command whose result is not confirmed by the overheard status answer is sent again, and the cover takes over the real position the motor reports.
 
 All of the above confirmed working against real motors, including pairing/unpairing multiple physical shutters end-to-end.
 
@@ -313,12 +313,13 @@ All of the above confirmed working against real motors, including pairing/unpair
 - Battery and solar motors: woken with the long preamble (`low_power: "true"`), and the Battery Low and Battery (High / Medium / Low) sensors from the level the motor reports in every status (`battery: "true"`).
 - Per-cover RSSI sensor (every frame heard from the motor, 1W or 2W; needs `motor_address`).
 - `Scan Paired Devices (2W)` button and `scan_paired_devices` action, listing every motor that holds this bridge's key.
+- Confirm And Resend switch (Two-Way part): a command the motor answered none of its tries, or answered "session interrupted" (refused with 0x70 to 0x77), is sent again 30 s later, at most twice, unless a newer command, a report that shows the command arrived, or a report of a movement (a remote press included) comes first.
 
 All of the above confirmed working against real motors: 14 Somfy io shutters (5 mains-powered, 9 battery/solar) in daily Two-Way use. The 2W engine is ported from `laberning/home_io_control` - see [Two-Way (2W)](#two-way-2w) above, including its known limitations.
 
 ## Files
 
-- `somfy-io-bridge.yaml`: the device config (radio setup, Wi-Fi/API/OTA, OLED display, diagnostic entities (WiFi Signal, Uptime, Loop Time, Restart Reason, Restart), configuration entities (Display, Display Brightness, Display Page Interval, Confirm And Resend (1W), Scan Paired Devices (2W)), the Debug Logging switch, the bridge's fixed 2W controller identity, and one `packages:` entry per physical cover).
+- `somfy-io-bridge.yaml`: the device config (radio setup, Wi-Fi/API/OTA, OLED display, diagnostic entities (WiFi Signal, Uptime, Loop Time, Restart Reason, Restart), configuration entities (Display, Display Brightness, Display Page Interval, Confirm And Resend, Scan Paired Devices (2W)), the Debug Logging switch, the bridge's fixed 2W controller identity, and one `packages:` entry per physical cover).
 - `somfy-io-cover.yaml`: reusable package template (cover, Program (1W), Program (2W), My, Set My, Identify/Start/Stop Identify buttons, Mode select, Tilt Support and Invert Direction switches, Travel Time Open/Close (1W) numbers, RSSI sensor, and with `battery` the Battery Low and Battery sensors), instantiated per cover via substitution variables (`cover_id`, `cover_name`, `device_class`, `node`, `key`, `broadcast_type`, `motor_address` - required for Program (2W)/Two-Way mode, see [Two-Way (2W)](#two-way-2w), `low_power`, `status_refresh_interval`, `battery`, `my_pattern` - see [Tilt Support switch](#tilt-support-switch), `invert` - see [Direction inversion](#direction-inversion), `travel_time_open`/`travel_time_close` - see [Travel time](#travel-time)).
 - `components/iohc/`: this repo's own `external_component` - fetched automatically via `external_components: type: git` in `somfy-io-bridge.yaml` (see Setup above), no manual copying needed.
   - Flat directory (no subdirectories except `cover/`, `button/`, `select/`, `switch/`, `number/`, `sensor/`) - matches both git-source's auto-detection (`components/` at the repo root) and, historically, the only structure ESPHome's local-component loader supports, if you ever switch back to `type: local` for local development - see the comment in `iohc.h` for why.

@@ -147,7 +147,10 @@ class IOHCCover : public cover::Cover, public Component {
   void on_2w_report(std::optional<float> current_closure, std::optional<float> target_closure, bool moving);
   // A Two-Way command did not get through: its predicted movement is withdrawn
   // (rollback_optimistic()); a failed stop gives back the movement it replaced.
-  void on_2w_command_failed(bool was_stop);
+  // `resendable`: the motor answered none of the tries, or answered "session
+  // interrupted" (as opposed to really refusing the command); with Confirm
+  // And Resend on, such a command is sent again (see check_2w_resend_()).
+  void on_2w_command_failed(bool was_stop, bool resendable);
 
   // Passive 2W status (cmd 0x04 answer of a motor, overheard while another
   // controller such as TaHoma polls it; see IOHCComponent::on_receive()).
@@ -229,7 +232,21 @@ class IOHCCover : public cover::Cover, public Component {
   binary_sensor::BinarySensor *battery_low_sensor_{nullptr};
   text_sensor::TextSensor *battery_state_sensor_{nullptr};
 
-  // Confirm-and-resend (switch "Confirm And Resend (1W)"). A 1W command gets
+  // Confirm And Resend, Two-Way: the last 2W command (main bytes and the
+  // closure it asks for, -1 for a stop), and a resend scheduled after a
+  // command the motor did not answer at all or answered "session interrupted". A newer command, a report that
+  // shows the command arrived, One-Way mode or the switch turned off drop it.
+  void send_2w_(uint8_t main0, uint8_t main1, float target_closure);
+  void check_2w_resend_();
+  void cancel_2w_resend_();
+  uint8_t last_2w_main0_{0};
+  uint8_t last_2w_main1_{0};
+  float last_2w_target_{-1.0f};
+  uint32_t resend_2w_due_ms_{0};
+  bool resend_2w_armed_{false};
+  uint8_t resends_2w_{0};
+
+  // Confirm And Resend, One-Way (switch "Confirm And Resend"). A 1W command gets
   // no reply, but the motor's status answer, overheard when TaHoma polls it
   // about 35 s later, carries its position: closure = 100 - the open percent
   // we sent (Open 0, Close 100, Position p -> 100 - p). After an Open, Close
