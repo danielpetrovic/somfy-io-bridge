@@ -65,7 +65,7 @@
 // iohcRadio's own ISR-driven auto-hop (tickerCounter()/num_freqs) stays
 // permanently disabled - it's a genuine hardware interrupt and can preempt
 // mid-instruction, which would race against the retune()-then-send()
-// sequence every TX call site relies on. 3-channel RX coverage (Finding 31)
+// sequence every TX call site relies on. 3-channel RX coverage
 // instead comes from esphome::iohc::IOHCComponent::maybe_hop_(), a
 // cooperative (non-interrupt) hop checked every loop() tick - see that
 // function's own comment for why this is the safe way to do it.

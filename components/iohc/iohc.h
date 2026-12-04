@@ -7,10 +7,10 @@
 // a component's own top-level directory, not subdirectories (confirmed in
 // esphome/loader.py's Component.resources - "does not look through
 // subdirectories"), so a vendor/ subfolder silently doesn't get copied into
-// the build at all. This component owns none of the radio logic itself - it
-// just starts IOHC::iohcRadio on ESPHome's setup() and logs whatever comes
-// in. Phase 0/1 scope: prove real reception, single fixed channel, no
-// TX/pairing.
+// the build at all. The radio logic itself lives in those files; this
+// component starts IOHC::iohcRadio in ESPHome's setup(), logs whatever comes
+// in, routes received frames to the covers and the 2W controller, and runs
+// the receiver's channel hop.
 
 #include "esphome/core/component.h"
 #include "esphome/core/helpers.h"
@@ -49,17 +49,15 @@ class IOHCComponent : public Component {
   void defer_frame(const IOHC::iohcPacket &packet, bool controller_done);
 
   // Passive 2W status: every cover registers itself in setup() so that a
-  // motor's status answer (cmd 0x04), overheard while another controller such
-  // as TaHoma polls it, can be matched to a cover by its "Commander" field
+  // motor's status answer (cmd 0x04), overheard while another controller
+  // polls it, can be matched to a cover by its "Commander" field
   // (our own remote address) or by the motor address.
   void register_status_cover(IOHCCover *cover) { this->status_covers_.push_back(cover); }
   const std::vector<IOHCCover *> &covers() const { return this->status_covers_; }
 
-  // This bridge's own 2W bonding/control (Phase 3) - one shared instance for
-  // the whole bridge, see iohc_controller2w.h. Distinct from the passive
-  // decode above (which just reads another already-bonded controller's
-  // traffic) - this is the bridge actively bonding with and commanding a
-  // motor itself.
+  // This bridge's own 2W pairing and control, one shared instance for the
+  // whole bridge (see iohc_controller2w.h). Distinct from the passive decode
+  // above, which only reads another controller's traffic.
   IOHC::IOHCController2W &controller2w() { return controller2w_; }
 
   // Optional, YAML-provided 2W controller identity (see iohc/__init__.py's
@@ -104,8 +102,9 @@ class IOHCComponent : public Component {
   void set_confirm_resend_wanted(bool wanted) { confirm_resend_wanted_ = wanted; }
   bool confirm_resend_wanted() const { return confirm_resend_wanted_; }
   // True when a motor status answer was heard within the last 6 hours: some
-  // controller (TaHoma) polls the motors, so a command that stays
-  // unconfirmed means something. Without that, nothing is resent.
+  // controller (another hub, such as a TaHoma) polls the motors, so a
+  // command that stays unconfirmed means something. Without that, nothing is
+  // resent.
   bool status_feedback_available() const;
 
  protected:

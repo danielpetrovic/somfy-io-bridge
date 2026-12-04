@@ -1100,7 +1100,7 @@ namespace IOHC {
     }
 
     void IOHCController2W::key_held_() {
-        // Phase 3: optional SetConfig1, fixed `4D 20` shape. The key is held already.
+        // Last pairing step: optional SetConfig1, fixed `4D 20` shape. The key is held already.
         step_ = PairStep::EXCHANGE;
         start_exchange_(ExchangeFor::SET_CONFIG1, device_, CMD_SET_CONFIG1, SET_CONFIG1_PAYLOAD,
                         sizeof(SET_CONFIG1_PAYLOAD), true, true, count_plan_(PAIRING_SET_CONFIG1_MAX_TRIES, true), true,

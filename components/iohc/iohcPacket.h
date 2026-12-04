@@ -103,14 +103,12 @@ namespace IOHC {
         uint8_t hmac[6];
     };
 
-    // 2W CMD 0x00 (Activate/Execute) - box -> motor, no HMAC (2W leans on the
-    // live 0x3C/0x3D challenge/response for authentication instead, unlike
-    // 1W's self-signed frames). 6 bytes total, confirmed against many real
-    // captures (io-2w-protocol.md Findings 5-9): org=0x01 (User), acei=0xE7,
-    // main = 0x0000 (Open) / 0xC800 (Close) / 0xD200 (Stop) / (100-p)*2 for
-    // Position, matching the exact same formula already used for 1W. The
-    // trailing 2 bytes are always 0x00 in every real capture - purpose
-    // unknown, mirrored as-is rather than assumed to be meaningful.
+    // 2W CMD 0x00 (Activate/Execute), controller -> motor. No HMAC: 2W
+    // authenticates with the 0x3C/0x3D challenge/response instead of 1W's
+    // self-signed frames. 6 bytes: org=0x01 (User), acei=0xE7, main = 0x0000
+    // (Open) / 0xC800 (Close) / 0xD200 (Stop) / (100-p)*2 for a position (the
+    // same formula as 1W), then 2 bytes that are always 0x00 (purpose
+    // unknown, sent as-is).
     struct _p0x00_2w {
         uint8_t origin;
         AceiUnion acei;
@@ -190,24 +188,19 @@ namespace IOHC {
         uint8_t sequence[2];
     };
 
-    // 0x1E: Identify/locate. No 1W reference documents this (no physical
-    // remote has an Identify button) - a real captured 2W TaHoma frame uses
-    // a bare 2-byte payload with no HMAC (security instead comes from the
-    // live challenge/response round trip 2W does separately). This struct is
-    // our own best-guess 1W-broadcast equivalent, self-signed the same way
-    // as _p0x2e (Pair/Remove), since a 1W remote has no round trip to lean
-    // on - unconfirmed against real hardware.
+    // 0x1E: Identify. In 2W it is a bare 2-byte payload without HMAC (the
+    // challenge/response authenticates it). No 1W reference documents it (no
+    // physical remote has an Identify button); this 1W form is self-signed
+    // like _p0x2e (Pair/Remove), since 1W has no challenge round trip.
     struct _p0x1e {
         uint8_t data[2];
         uint8_t sequence[2];
         uint8_t hmac[6];
     };
 
-    // --- 2W bonding-family structs (corrected per Finding 20) ---
-    // The confirmed real sequence (controller-initiated, per
-    // github.com/laberning/home_io_control - a mature, independently-tested
-    // ESPHome IO-Homecontrol component with confirmed real 2W pairing on
-    // the same SX1276 chip family, see io-2w-protocol.md Finding 20) is:
+    // --- 2W pairing structs ---
+    // The pairing sequence, controller-initiated, as in
+    // laberning/home_io_control:
     //   Controller -> 0x28 DISCOVER (broadcast, 0-byte)
     //   Device     -> 0x29 DISCOVER_RESP (device metadata, see _p0x29_resp)
     //   Controller -> 0x31 KEY_INIT (0-byte)
@@ -215,22 +208,14 @@ namespace IOHC {
     //   Controller -> 0x32 KEY_TRANSFER (16-byte, see _p0x32 below)
     //   Device     -> 0x33 KEY_CONFIRM (0-byte)
     //   Controller -> 0x6F SET_CONFIG1 (best-effort, see _p0x6f below)
-    // 0x28, 0x31, 0x33: all 0-byte payloads - no struct needed, the
-    // `dataLen != 0` guard in decode() already skips field access for
-    // these; the `[cmd2w_name]` label alone is enough to identify them in
-    // the log. This supersedes the earlier (wrong-direction) hypothesis
-    // that the MOTOR sends 0x28 spontaneously and the box replies with
-    // 0x29/0x2C/etc - see io-2w-protocol.md Finding 20 for the full
-    // correction and why every prior attempt based on that assumption
-    // (Findings 12/15/17) found nothing.
+    // 0x28, 0x31, 0x33: 0-byte payloads, no struct needed; the
+    // `dataLen != 0` guard in decode() skips field access for them and the
+    // `[cmd2w_name]` label identifies them in the log.
 
-    // 0x29 DISCOVER_RESP: device's reply to our 0x28, up to 9 bytes of
-    // metadata. We already know which motor we're bonding with from this
-    // cover's configured motor_address (unlike a from-scratch discovery
-    // controller that has to learn the address from this frame alone), so
-    // only the source address (parsed from the frame header, not this
-    // struct) is load-bearing for us - the fields below are logged for
-    // diagnostics only, not currently acted on.
+    // 0x29 DISCOVER_RESP: the device's reply to a 0x28, up to 9 bytes of
+    // metadata. Discover & Pair takes the device address from the frame
+    // header and the power class from the flags byte; the other fields are
+    // for the log only.
     struct _p0x29_resp {
         uint8_t type_subtype[2];  // packed device type/subtype
         address backbone;         // backbone address
@@ -239,26 +224,23 @@ namespace IOHC {
         uint8_t timestamp[2];
     };
 
-    // 0x6F SET_CONFIG1: best-effort, sent once after bonding completes to
-    // ask the device to auto-broadcast status updates to us. Fixed payload
-    // confirmed from home_io_control's own working controller captures.
+    // 0x6F SET_CONFIG1: best-effort, sent once after pairing to ask the
+    // device to send status updates. Fixed payload, as in
+    // laberning/home_io_control.
     struct _p0x6f {
         uint8_t data[5];  // {0xE0, 0x10, 0x0A, 0x08, 0x00}
     };
 
-    // 0x32 KEY_TRANSFERT: box -> motor, 16-byte AES-ECB(transfert_key, IV)
+    // 0x32 KEY_TRANSFERT: controller -> motor, 16-byte AES-ECB(transfert_key, IV)
     // XOR transfert_key, per upstream's RECEIVED_LAUNCH_KEY_TRANSFERT_0x38
     // handler.
     struct _p0x32 {
         uint8_t encrypted_key[16];
     };
 
-    // 0x3C CHALLENGE_REQUEST / 0x3D CHALLENGE_ANSWER: both carry a 6-byte
-    // challenge/response value in the exchanges captured so far (per
-    // io-2w-protocol.md Finding 5-7) - upstream's own 0x3D can also be
-    // 16 bytes in the bonding-specific case (echoing KEY_TRANSFERT instead
-    // of a plain challenge answer), so treat dataLen as authoritative over
-    // this struct's fixed size until confirmed.
+    // 0x3C CHALLENGE_REQUEST / 0x3D CHALLENGE_ANSWER: a 6-byte challenge or
+    // answer. Upstream's 0x3D can also be 16 bytes during key transfer, so
+    // dataLen is authoritative over this struct's fixed size.
     struct _p0x3c {
         uint8_t challenge[6];
     };
@@ -266,30 +248,17 @@ namespace IOHC {
         uint8_t response[6];
     };
 
-    // 0x03: box -> motor query, 3-byte payload {0x03, 0x00, 0x00} per
-    // docs/commands.md as quoted in io-2w-protocol.md - not yet captured
-    // directly by this component.
+    // 0x03: controller -> motor status query, 3-byte payload
+    // {0x03, 0x00, 0x00} (iown-homecontrol's docs/commands.md).
     struct _p0x03 {
         uint8_t data[3];
     };
 
-    // 0x04 Private Command Answer: fields confirmed against a real, clean
-    // capture (addendum to Finding 6, io-2w-protocol.md - our own bridge
-    // moved a cover over 1W, TaHoma reactively re-verified over 2W ~1s
-    // later) as well as the earlier Finding 6/7/9 captures. Layout: status byte, one
-    // not-yet-understood byte, the Main/position echo (raw/2 = closure %,
-    // matches the CMD 0x00 movement command's own Main parameter, confirmed
-    // exactly against the "Target Closure sensor updated... 20%" log line),
-    // 4 further unmapped bytes, then a 3-byte address that echoes back
-    // whichever controller most recently commanded the motor - confirmed
-    // NOT always TaHoma's own box address: in Finding 13's capture this
-    // held our own bridge's 1W identity, since our bridge was the one that
-    // actually sent the move. Earlier findings assumed "box address echo"
-    // because those captures only ever involved TaHoma-initiated moves,
-    // where the two addresses happen to coincide. `iohc.cpp`'s existing
-    // passive-decode path reads buffer[11]/[12] directly (= this struct's
-    // `main[0]`/`main[1]`) rather than using this struct - kept that way
-    // deliberately for now, see Phase 3a notes before consolidating.
+    // 0x04 Private Command Answer (the motor's status). After the target
+    // and current positions and the remaining travel time comes a 3-byte
+    // address: the controller that last commanded a move, which is not
+    // necessarily the controller asking (a 1W remote identity shows up
+    // there after a 1W move).
     // Byte layout of a status-poll answer per laberning/home_io_control
     // (hub_status.cpp PRIVATE_RESPONSE_*): status (execution state in bits
     // 2:0), then the TARGET position at 2-3 and the CURRENT position at 4-5
@@ -300,33 +269,27 @@ namespace IOHC {
         uint8_t target[2];
         uint8_t current[2];
         uint8_t remaining[2];
-        address commanding_controller; // last controller to command a move - NOT necessarily TaHoma's own address
+        address commanding_controller; // last controller to command a move, not necessarily the one asking
         uint8_t unmapped2[3];
     };
 
-    // --- Confirmed by Finding 14 (real, complete TaHoma delete+re-add
-    // capture, io-2w-protocol.md) - these are genuinely observed, not
-    // hypotheses derived from upstream's exploratory code. ---
+    // --- Seen in captures of a hub removing and re-adding a device ---
 
-    // 0x2A DISCOVER_REMOTE: box broadcasts this (to a broadcast-style
+    // 0x2A DISCOVER_REMOTE: a hub broadcasts this (to a broadcast-style
     // target, e.g. "003B") searching for a remote-type device. 12-byte
-    // payload, purpose of the bytes not understood - captured only as a
-    // repeated, unanswered broadcast (4 retries over ~5s, no 0x2B
-    // DISCOVER_REMOTE_ANSWER seen in response) so the answer's shape and
-    // whether the request is crypto-wrapped are both still unknown.
+    // payload, meaning of the bytes unknown; only seen unanswered (no 0x2B
+    // DISCOVER_REMOTE_ANSWER), so the answer's shape is unknown.
     struct _p0x2a {
         uint8_t data[12];
     };
 
     // 0x2E / 0x2F in a **2W context**: distinct from 1W's own 0x2E
     // (Pair/learning marker, see _p0x2e above) - this is a crypto-verified
-    // device-confirmation ping used by the box to roll-call its known
-    // devices. Box sends 0x2E DATA=0x02, device answers 0x3C challenge,
-    // box answers 0x3D, device confirms with 0x2F DATA=0x02. Observed
-    // across 11 different devices in one roll-call, same 1-byte payload
-    // (0x02) every time - purpose of that specific value unconfirmed
-    // (could be a fixed marker, or a type code that happens to be constant
-    // across this install's devices).
+    // device-confirmation ping a hub uses to roll-call its known devices.
+    // The hub sends 0x2E DATA=0x02, the device answers 0x3C, the hub answers
+    // 0x3D, the device confirms with 0x2F DATA=0x02. The payload was 0x02 on
+    // every device seen; whether it is a fixed marker or a type code is
+    // unknown.
     struct _p0x2e_2w {
         uint8_t data;
     };
@@ -334,22 +297,17 @@ namespace IOHC {
         uint8_t data;
     };
 
-    // 0x19: brand new command, not present in iohcDevice.h's commandId
-    // enum at all. 1-byte payload (0x03 observed), wrapped in the same
-    // 0x3C/0x3D challenge/response, answered via 0xFE STATUS (0x05 =
-    // success) rather than its own dedicated answer code. Seen only
-    // immediately after a device was newly added to TaHoma's roster
-    // (right after its first 0x2E/0x2F roll-call confirmation) - purpose
-    // still unclear beyond "part of registering/activating a
-    // newly-(re)discovered device." Name unknown, flagged as
-    // PRIVATE_UNKNOWN_0x19 pending a better name.
+    // 0x19: not in iohcDevice.h's commandId enum. 1-byte payload (0x03
+    // seen), wrapped in the 0x3C/0x3D challenge/response and answered with
+    // 0xFE STATUS (0x05 = success). Seen only right after a hub added a
+    // device (after its first 0x2E/0x2F roll-call), so probably part of
+    // registering it. Name unknown, hence PRIVATE_UNKNOWN_0x19.
     struct _p0x19 {
         uint8_t data;
     };
 
-    // 0x51 GET_NAME answer (2W context): 16-byte plain ASCII device name,
-    // e.g. "Living Room Shut" (truncated at 16 bytes - presumably "Living
-    // Room Shutter"). Matches the command byte already used by the
+    // 0x51 GET_NAME answer (2W context): 16-byte plain ASCII device name
+    // (longer names are cut at 16 bytes). Matches the command byte used by the
     // existing 1W GET_NAME implementation in iohc_remote1w.cpp, but the 2W
     // version requires the 0x3C/0x3D challenge/response round trip first
     // (the existing 1W GET_NAME is unauthenticated).
@@ -360,10 +318,9 @@ namespace IOHC {
     // 0x52 SET_NAME (2W context): box -> device, 16-byte plain ASCII name
     // (same shape/byte layout as the 0x51 answer above, kept as its own
     // struct per this file's one-struct-per-command-byte convention).
-    // Confirmed real bytes: TaHoma sending "Living Room Shut" (truncated at
-    // 16 bytes) right after a successful first-time bond (Finding 27). No
-    // confirmed challenge/response wrapper around it in that capture -
-    // treated as best-effort/fire-and-forget, same as 0x6F SET_CONFIG1.
+    // A hub sends it right after a first-time pairing, without a
+    // challenge/response around it, so it is best-effort like 0x6F
+    // SET_CONFIG1.
     struct _p0x52 {
         char name[16];
     };

@@ -1,20 +1,12 @@
 """Somfy IO (io-homecontrol) cover platform.
 
-One IOHCCover = one bonded virtual remote identity (IOHC::IOHCRemote1W),
-talking to one physical motor over the 1W-style command layer ported in
-iohc_remote1w.h/.cpp - see that file for why 1W (not the harder 2W
-challenge/response) is the right target for direct control, and iohc.h for
-why this whole component is a flat/subdirectory-per-platform layout.
-
-Position feedback is normally a local estimate (BlindPosition, travel-time
-based), not real motor feedback - hence is_assumed_state(true) in
-get_traits() regardless of whether motor_address is set. If motor_address IS
-set (the shutter's real Somfy address, NOT the node/key identity below - see
-README's "Real position feedback" section), this cover ALSO gets passively
-updated with the motor's own real reported position whenever an already-
-2W-bonded controller (e.g. TaHoma/Connexoon) is overheard talking to it -
-see IOHCComponent::on_receive() in iohc.cpp. Requires such a controller to
-already exist and be active; this bridge cannot query position on its own.
+One IOHCCover = one physical motor. In One-Way mode it is a paired virtual
+1W remote (IOHC::IOHCRemote1W, iohc_remote1w.h/.cpp) and the position is a
+local travel-time estimate (BlindPosition). In Two-Way mode the bridge
+commands the motor over 2W under its own system key (IOHC::IOHCController2W)
+and shows the position the motor reports; that needs motor_address (the
+motor's own address, not the node/key identity below) and a pairing with
+Program (2W). See iohc.h for why the component uses a flat layout.
 """
 
 import re
@@ -112,9 +104,8 @@ CONFIG_SCHEMA = cv.All(_battery_entities, cover.cover_schema(IOHCCover, device_c
         ),
         cv.GenerateID(CONF_IOHC_ID): cv.use_id(IOHCComponent),
         # Broadcast group the motor listens on (see sDevicesType in
-        # iohc_utils.h) - default 0 ("All") matches upstream's own default,
-        # but NOT yet confirmed against real hardware for this install. See
-        # iohc_remote1w.h for the caveat.
+        # iohc_utils.h). The default 0 ("All") is upstream's default and
+        # works with Somfy io roller shutter motors.
         cv.Optional(CONF_BROADCAST_TYPE, default=0): cv.int_range(min=0, max=15),
         cv.Optional(CONF_MANUFACTURER, default=2): cv.int_range(min=0, max=255),
         # Optional: bonded identity from YAML/secrets.yaml instead of a
@@ -126,12 +117,13 @@ CONFIG_SCHEMA = cv.All(_battery_entities, cover.cover_schema(IOHCCover, device_c
         # bytes, AES-128).
         cv.Optional(CONF_NODE, default=""): validate_hex_string(6),
         cv.Optional(CONF_KEY, default=""): cv.sensitive(validate_hex_string(32)),
-        # The shutter's REAL Somfy address (6 hex chars) - completely
-        # different from node/key above (this bridge's own locally-generated
-        # 1W virtual remote identity). Look this up via an existing 2W
-        # controller (e.g. TaHoma's Overkiz unique_id - see README). Optional:
-        # leave unset if you don't have one, or don't want passive position
-        # sync for this cover.
+        # The motor's own io address (6 hex chars), not the node/key above
+        # (this bridge's 1W virtual remote identity). Two-Way needs it:
+        # Program (2W) pairs the motor by it, and 2W commands and status
+        # reads go to it. A hub that controls the motor shows it (TaHoma: the
+        # Overkiz unique_id, see README); Discover & Pair (Program (2W)
+        # without it) logs it when the motor answers. Optional: leave unset
+        # for One-Way only.
         cv.Optional(CONF_MOTOR_ADDRESS, default=""): validate_hex_string(6),
         # The motor is a low-power (battery) receiver: its 2W frames need the
         # wake-up preamble. Same meaning as laberning/home_io_control's
@@ -146,21 +138,17 @@ CONFIG_SCHEMA = cv.All(_battery_entities, cover.cover_schema(IOHCCover, device_c
         cv.Optional(CONF_STATUS_REFRESH_INTERVAL, default="0s"): cv.All(
             cv.positive_time_period_milliseconds, _validate_refresh_interval
         ),
-        # Which real-hardware-confirmed My/Set My wire pattern this motor
-        # starts on - see IOHC::RemoteButton::Vent/SetMy's own comments in
-        # iohc_remote1w.h for what each does and why both are genuinely
-        # confirmed-working, just for different device types. "auto" (the
-        # default) resolves from device_class below: "blind" (tilt-capable)
-        # gets "extended" (the only pattern that reproduces tilt, GitHub
-        # issue #1); anything else gets "simple" (matches two independent
-        # real reference implementations, and is what plain shutters/shades
-        # need - "extended" was confirmed NOT working on plain shutters
-        # already 2W-bonded to a TaHoma/Connexoon box, root cause still
-        # unclear). Override explicitly if a specific motor needs the other
-        # pattern despite its device_class. This is only a first-boot seed,
-        # not a hard lock - the per-cover My Pattern switch (config
-        # entity, components/iohc/switch/) can flip it live from Home
-        # Assistant afterward without reflashing; once toggled, the
+        # Which My/Set My pattern this motor starts on - see
+        # IOHC::RemoteButton::Vent/SetMy in iohc_remote1w.h; each works for
+        # its own device type. "auto" (the default) resolves from
+        # device_class: "blind" (tilt-capable) gets "extended" (the only
+        # pattern that recalls tilt, GitHub issue #1); anything else gets
+        # "simple" (what plain shutters and shades need; "extended" did not
+        # work on plain shutters). Override explicitly if a specific motor
+        # needs the other pattern despite its device_class. This is only a
+        # first-boot seed, not a hard lock - the per-cover My Pattern
+        # switch (config entity, components/iohc/switch/) can flip it live
+        # from Home Assistant afterward without reflashing; once toggled, the
         # persisted NVS value wins over this YAML default from then on.
         cv.Optional(CONF_MY_PATTERN, default="auto"): cv.one_of("auto", "simple", "extended", lower=True),
         # Some installations have both motor axes wired/configured so HA's
@@ -177,16 +165,11 @@ CONFIG_SCHEMA = cv.All(_battery_entities, cover.cover_schema(IOHCCover, device_c
         # Home Assistant afterward without reflashing, same as my_pattern
         # above.
         cv.Optional(CONF_INVERT, default=False): cv.boolean,
-        # One fixed 25s constant couldn't fit two differently-geared covers
-        # on the same board, or even both directions of the same cover
-        # (GitHub issue #4 - real stopwatch data: 45s vs 25s on one axis,
-        # 12-15s vs 25s on another, errors running in opposite directions
-        # on the same board). Purely cosmetic in Mode::POSITION (the real
-        # command always carries an exact percentage, the motor lands
-        # there regardless), but genuinely affects how closely the
-        # displayed position tracks reality in Mode::MY, where Open/Close
-        # never carry a percentage and this estimate is the only thing
-        # driving what HA shows while moving. Always HA-space (matches
+        # Travel time per direction, per cover: covers differ, and so do
+        # the two directions of one cover (GitHub issue #4). One-Way only:
+        # it drives the displayed position while a cover moves (the command
+        # itself carries the exact percentage); Two-Way shows the motor's
+        # reported position instead. Always HA-space (matches
         # what the "Travel Time Open"/"Travel Time Close" number entities
         # display), independent of Invert Direction - see
         # apply_travel_times_() in iohc_cover.cpp for the raw-space

@@ -472,15 +472,15 @@ switch:
   # remote press included), switching the cover to One-Way or turning this
   # off drops the resend. Any other refusal is an answer and is not resent.
   # One-Way: a 1W command gets no reply, but the motor's status answer
-  # (overheard when TaHoma polls it, about 35 s after the command) carries its
-  # real position. With this on, every Open/Close/Position waits for a status
+  # (overheard when a hub polls it; a TaHoma does about 35 s after the
+  # command) carries its real position. With this on, every Open/Close/Position waits for a status
   # answer that matches the target; without one after 60 s plus the travel
   # time the same command is sent again, at most twice, and a command still
   # unconfirmed after that is logged as a warning. The cover also takes over
   # the real position when an answer disagrees with its estimate (only while
   # idle and long after our last command). Nothing is resent unless a status
-  # answer was heard within the last 6 hours (TaHoma gone), and the state is
-  # kept across reboots. This part needs a controller such as TaHoma that
+  # answer was heard within the last 6 hours (no hub polling), and the state
+  # is kept across reboots. This part needs a hub, such as a TaHoma, that
   # polls the motors.
   - platform: template
     name: "Confirm And Resend"

@@ -50,51 +50,38 @@ namespace IOHC {
         Stop,
         Position,
         // "My"/favorite position while idle - NOT the same as Stop. Two
-        // confirmed real-hardware patterns exist, selected per-cover via
-        // my_pattern_extended_ below (see IOHCRemote1W::set_my_pattern_extended()):
+        // patterns, selected per cover via my_pattern_extended_ below (see
+        // IOHCRemote1W::set_my_pattern_extended()):
         // - simple (main=0xd8, single 14-byte p0x00_14 frame, no companion):
-        //   what this bridge originally sent, matches two independent real
-        //   reference implementations (laberning/home_io_control,
-        //   nicolas5000/io-rts-esp32) byte-for-byte, and is what a plain
-        //   roller shutter (no tilt) needs.
+        //   matches laberning/home_io_control and nicolas5000/io-rts-esp32
+        //   byte-for-byte, and is what a plain roller shutter (no tilt)
+        //   needs.
         // - extended (16-byte main=0xD200 trigger + CMD 0x20 companion burst,
-        //   _p0x00_16/_p0x20_16): captured from a real physical Situo against
-        //   a tilt-capable blind (GitHub issue #1) - reproduces height AND
-        //   tilt, which the simple pattern alone does not.
-        // Both are real, confirmed-working captures for their respective
-        // device type - this is not a case of one being right and one being
-        // wrong. The simple pattern was confirmed NOT to work on plain
-        // shutters already 2W-bonded to a TaHoma/Connexoon box when sent as
-        // the extended pattern (root cause still not understood - see
-        // git-workflow.md/MEMORY.md for the v2026.08.1 rollback history) -
-        // exactly the case the default (device_class-based) resolution is
-        // meant to route back to the pattern it always worked with.
+        //   _p0x00_16/_p0x20_16): captured from a physical Situo driving a
+        //   tilt-capable blind (GitHub issue #1); it recalls height AND tilt,
+        //   which the simple pattern does not.
+        // Each pattern works for its own device type. The extended pattern
+        // did not work on plain shutters (cause unknown), which is why the
+        // default follows the cover's device_class.
         Vent,
-        // 0x1E: identify/locate. No physical remote has this button - only
-        // seen via a real captured TaHoma/2W frame. Overkiz exposes it as 3
-        // separate high-level actions (identify/startIdentify/stopIdentify),
-        // confirmed via pyoverkiz's own command enum - matched 1:1 here.
+        // 0x1E: identify/locate. No physical remote has this button; hubs
+        // send it over 2W. Overkiz exposes it as 3 separate actions
+        // (identify/startIdentify/stopIdentify, see pyoverkiz's command
+        // enum), matched 1:1 here.
         Identify,
         StartIdentify,
         StopIdentify,
-        // The single "Prog" button's actual entry point. Add (0x30) and
-        // Remove (0x39) are NOT a motor-side toggle - checked directly
-        // against upstream's own reference: they're two structurally
-        // distinct commands, each unconditionally doing what its name says
-        // (Add never removes, Remove never adds). A real physical remote
-        // decides locally, from its own remembered pairing status, which one
-        // to actually send when its PROG button is pressed - it has no way
-        // to query the motor's live state. Prog reproduces that: it reads
-        // our own persisted paired_ flag and dispatches to Add or Remove
-        // accordingly, same as a real remote would.
+        // The "Program (1W)" button's entry point. Add (0x30) and Remove
+        // (0x39) are not a motor-side toggle: they are two distinct
+        // commands, each doing what its name says (as in upstream). A
+        // physical remote decides from its own remembered pairing status
+        // which one to send when PROG is pressed, since it cannot query the
+        // motor. Prog does the same with the persisted paired_ flag.
         Prog,
-        // "Program (2W)" button's entry point (Phase 3) - NOT a 1W wire
-        // command at all (there is no such frame), reuses this enum purely
-        // as the existing button-type-selection mechanism, same way Vent
-        // already triggers extra cover-state logic beyond a raw command.
-        // Named to match Prog above (same 1:1 relationship as "Program (2W)"
-        // is to "Program") rather than introducing new vocabulary at this
-        // layer - see IOHCCover::press_prog2w() / IOHC::IOHCController2W::discover_and_pair().
+        // The "Program (2W)" button's entry point. Not a 1W frame at all:
+        // the enum is only the button-type selection, the way Vent also
+        // triggers cover logic beyond a raw command. See
+        // IOHCCover::press_prog2w() and IOHC::IOHCController2W.
         Prog2W,
         // "Set My" button's entry point (GitHub issue #1) - reprograms the
         // motor's own stored My/favorite position (height, and tilt where
@@ -103,47 +90,27 @@ namespace IOHC {
         // "set the my favourite position"; their installer guides also use
         // "programmed"/"record"/"modify" for the same action - "Set" was
         // chosen as the closest match to their most prominent official
-        // wording. No "(1W)" suffix - unlike Program, which needs it to
-        // distinguish the real 1W pairing ceremony from the still-unbuilt
-        // 2W bonding counterpart, every other button here (including this
-        // one) is 1W-only right now, so the suffix would be redundant. No
-        // position argument is sent - matches protocol reality (the motor
+        // wording. No "(1W)" suffix: only Program has a 2W counterpart that
+        // needs telling apart. No position argument is sent (the motor
         // samples its own current physical state, nothing is transmitted) -
         // so the desired position must already be commanded via the normal
         // controls before pressing this. Transmit-only, no cover state side
         // effects. Two patterns, same my_pattern_extended_ toggle as Vent:
         // - extended: same trigger + start-marker frames as Vent, then a
-        //   sustained CMD 0x20 stepping burst matching a real
-        //   confirmed-successful reprogram capture exactly (steps 0x02-0x16)
-        //   before the release - matches a tilt-capable blind's own real
-        //   captured reprogram (GitHub issue #1).
-        // - simple: same start-marker/stepping/release companion burst as
-        //   extended above (steps 0x02-0x16), but the trigger is main=0xd2
-        //   - the same value as Stop - not main=0xd8 (Vent/My's own value).
-        //   Confirmed byte-for-byte against a real Situo capture (Office
-        //   Shutter, remote 75B4CB, 2026-08-14 - passively overheard while
-        //   physically reprogramming My on the real remote). Two earlier
-        //   guesses at the trigger/hold mechanism itself (repeating
-        //   independently-forged frames; retransmitting one unchanged
-        //   frame via repeat/repeatTime) failed to reprogram anything, and
-        //   a third (this companion burst paired with main=0xd8 instead of
-        //   0xd2) actively cleared the motor's existing stored My position
-        //   - real hardware showed that combination is actively harmful,
-        //   not just ineffective, before this real capture settled the
-        //   trigger value.
+        //   sustained CMD 0x20 stepping burst (steps 0x02-0x16) before the
+        //   release, as captured from a Situo reprogramming a tilt-capable
+        //   blind (GitHub issue #1).
+        // - simple: the same start-marker/stepping/release burst (steps
+        //   0x02-0x16), but the trigger is main=0xd2 (the Stop value), not
+        //   main=0xd8 (Vent/My's value), as captured from a Situo
+        //   reprogramming My on a plain shutter. Do not pair this burst with
+        //   main=0xd8: that combination clears the motor's stored My
+        //   position. Repeating separately forged frames, or resending one
+        //   frame via repeat/repeatTime, reprograms nothing.
         //
-        // Both patterns share one more real-capture-derived detail: every
-        // frame is sent 4 times total (repeat=3), not forge_packet()'s
-        // default 5 (repeat=4) - confirmed against real captures'
-        // own observed transmission count. With the wrong count (5), Set
-        // My silently failed on some real, already-paired, battery-powered
-        // shutters (Bedroom Middle Shutter) while working on others (Office
-        // Shutter) using the exact same trigger/burst content - the
-        // over-the-air transmission pattern itself mattered, not just the
-        // decoded field values. Fixed 2026-08-14; confirmed end-to-end
-        // (reprogram, then correct re-recall of the newly stored position,
-        // matching the physical Situo's own stored value) on both Office
-        // Shutter and Bedroom Middle Shutter afterward.
+        // Both patterns send every frame 4 times (repeat=3), as a Situo
+        // does, not forge_packet()'s default 5 (repeat=4): with 5, Set My
+        // fails on some battery motors even with the same frame content.
         SetMy,
     };
 

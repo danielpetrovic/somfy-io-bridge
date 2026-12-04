@@ -276,10 +276,9 @@ void IOHCComponent::process_frame_(IOHC::iohcPacket *packet, bool controller_don
   ESP_LOGD(TAG, "Frame #%lu received, length=%u, rssi=%.1f dBm", this->packets_received_, packet->buffer_length,
            packet->rssi);
 
-  // This bridge's own 2W bonding (Phase 3) - only ever consumes a frame
-  // while a bonding attempt is armed AND the frame's source matches that
-  // attempt's specific target motor (see IOHCController2W::handle_frame()),
-  // so this is a cheap no-op in the common case.
+  // The 2W controller takes a status update addressed to this bridge, and
+  // during a pairing job the replies that job waits for (see
+  // IOHCController2W::handle_frame()); anything else passes through.
   if (!controller_done)
     controller2w_.handle_frame(packet);
 
@@ -358,7 +357,7 @@ bool IOHCComponent::status_feedback_available() const {
 
 void IOHCComponent::dump_config() {
   ESP_LOGCONFIG(TAG, "IOHC (Somfy IO / io-homecontrol) radio:");
-  ESP_LOGCONFIG(TAG, "  Phase 0/1: vendored radio stack, single fixed channel (868.95MHz), RX only");
+  ESP_LOGCONFIG(TAG, "  SX1276, listening on 868.25, 868.95 and 869.85 MHz; One-Way and Two-Way");
 }
 
 }  // namespace iohc

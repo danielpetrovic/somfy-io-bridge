@@ -117,23 +117,16 @@ namespace IOHC {
             void queueSend(std::vector<iohcPacket*> &iohcTx);
 
             static uint32_t last_send_started_us_;
-            // Real-world incident (2026-07-13): an automation opened ~13
-            // covers at once with no inter-command delay. This bridge's own
-            // TX queue drained them back-to-back as fast as the radio could
-            // physically send, with zero gap between different motors'
-            // commands - the resulting RF burst put multiple motors into an
-            // error state that even TaHoma's own (unrelated) controller
-            // could no longer command, until the board was rebooted. This
-            // constant is a bridge-side backstop so that no automation
-            // mistake can reproduce this - independent of any pacing at the
-            // automation layer.
+            // Minimum gap between two sends, whatever the automation layer
+            // does: when many covers are commanded at once, the queue never
+            // sends their frames back to back with no gap between motors.
             static constexpr uint32_t MIN_INTER_SEND_US = 500000;  // 500ms
 
-            // Real-world incident (GitHub issue #5): onTxTicker() only ever
-            // returned to RX via the TXDONE success path - if the DIO0 ISR
-            // missed the edge and the REG_IRQFLAGS2 poll fallback also
-            // missed it, the ticker just kept re-firing and returning early
-            // forever, leaving the PA keyed as TRANSMITTER indefinitely
+            // GitHub issue #5: onTxTicker() only ever returned to RX via
+            // the TXDONE success path - if the DIO0 ISR missed the edge and
+            // the REG_IRQFLAGS2 poll fallback also missed it, the ticker
+            // just kept re-firing and returning early forever, leaving the
+            // PA keyed as TRANSMITTER indefinitely
             // (jamming reception for every io device in range, including
             // the physical Situo remotes, with no self-healing since WiFi/
             // API/logging all keep running normally). This is a wall-clock

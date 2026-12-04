@@ -19,17 +19,18 @@ namespace iohc {
 
 static const char *const TAG = "iohc.cover";
 
-// Confirm-and-resend tuning. A status answer is heard about 35 s after a
-// command (TaHoma polls the motor), so the window is 60 s plus the travel time.
+// Confirm-and-resend tuning, One-Way. A hub that polls the motor (a TaHoma
+// does about 35 s after a command) is where the status answer comes from, so
+// the window is 60 s plus the travel time.
 static constexpr float CONFIRM_TOLERANCE = 3.0f;          // percent
 static constexpr uint32_t CONFIRM_WINDOW_MS = 60000;      // plus the travel time
 static constexpr uint8_t MAX_RESENDS = 2;
 static constexpr float ADOPT_TOLERANCE = 3.0f;            // percent
 static constexpr uint32_t ADOPT_QUIET_MS = 30000;         // after the travel time since our last command
 // Two-Way: a command the motor answered none of the tries, or answered
-// "session interrupted", is sent again after
-// this delay, at most MAX_RESENDS times; a report within this closure of the
-// command's target shows it arrived.
+// "session interrupted", is sent again after this delay, at most MAX_RESENDS
+// times; a report within this closure of the command's target shows it
+// arrived.
 static constexpr uint32_t RESEND_2W_DELAY_MS = 30000;
 static constexpr float RESEND_2W_TARGET_TOLERANCE = 1.0f;  // percent
 
@@ -56,11 +57,9 @@ void IOHCCover::setup() {
   cover_prefs_.begin(cover_prefs_namespace_.c_str(), false);
   mode_ = static_cast<Mode>(cover_prefs_.getUChar("mode", static_cast<uint8_t>(Mode::POSITION)));
   if (mode_ == Mode::MY) {
-    // "Open / My / Close" was removed from the select's options 2026-11-27
-    // (unused). A cover whose NVS still holds the old value 1 migrates to
-    // One-Way, the only remaining mode that still covers the same ground
-    // (percentage targets) - never left reinterpreted as whatever a future
-    // mode might someday reuse that numeric value for.
+    // "Open / My / Close" is no longer an option. A cover whose NVS still
+    // holds its value 1 migrates to One-Way rather than being read as
+    // whatever a future mode might reuse that value for.
     ESP_LOGW(TAG, "This cover's saved mode was 'Open / My / Close', which has been removed - migrated to One-Way");
     mode_ = Mode::POSITION;
     cover_prefs_.putUChar("mode", static_cast<uint8_t>(mode_));
@@ -70,9 +69,8 @@ void IOHCCover::setup() {
   // Set live via the My Pattern switch from here on - see
   // set_my_pattern_extended() below. Key is "my_pattern_ext", NOT the
   // more obvious "my_pattern_extended" - ESP32 NVS keys are capped at 15
-  // characters (confirmed the hard way, 2026-08-14: the switch appeared
-  // to toggle in HA but never actually persisted across a reboot, since
-  // both putBool()/getBool() on a 20-character key silently do nothing).
+  // characters, and putBool()/getBool() on a longer key silently do
+  // nothing (the switch would toggle in HA but not survive a reboot).
   my_pattern_extended_ = cover_prefs_.getBool("my_pattern_ext", my_pattern_default_extended_);
   remote_.set_my_pattern_extended(my_pattern_extended_);
   // Same NVS pattern as my_pattern_extended_ above - "invert" is well
@@ -558,7 +556,7 @@ void IOHCCover::control(const cover::CoverCall &call) {
   if (mode_ == Mode::TWO_WAY) {
     // 2W command under this bridge's system key. The motor must hold that
     // key (paired with Program (2W) or the pair_device action); same
-    // main-byte formula as 1W (Finding 11).
+    // main-byte formula as 1W.
     if (!has_motor_address_) {
       ESP_LOGW(TAG, "Two-Way mode selected but this cover has no motor_address configured - refusing");
       return;

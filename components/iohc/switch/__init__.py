@@ -5,12 +5,10 @@ pattern as button/'s RemoteButton dispatch, rather than a separate C++ class
 per switch):
 
 - my_pattern: toggles one cover between the simple (off - single 0xd8
-  recall frame, matches two independent real reference implementations,
-  confirmed working on plain shutters even when 2W-bonded to a
-  TaHoma/Connexoon box) and extended (on - 16-byte main=0xD200 sequence,
-  needed to reproduce tilt on a blind, GitHub issue #1) My/Set My wire
-  patterns - see IOHC::RemoteButton::Vent/SetMy in iohc_remote1w.h for the
-  full picture.
+  recall frame, what plain shutters and shades need) and extended (on -
+  16-byte main=0xD200 sequence, needed to recall tilt on a blind, GitHub
+  issue #1) My/Set My patterns - see IOHC::RemoteButton::Vent/SetMy in
+  iohc_remote1w.h for the full picture.
 - invert: swaps which RemoteButton actually gets sent for Open/Close at
   the component boundary, for an installation where HA's own open/close
   convention comes out backwards (GitHub issue #3) - see

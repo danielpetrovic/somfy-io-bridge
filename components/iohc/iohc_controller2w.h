@@ -21,8 +21,8 @@
    See LICENSES/MIT-home_io_control.txt.
  */
 
-// This bridge acting as a 2W controller (the role TaHoma plays), ported from
-// laberning/home_io_control:
+// This bridge acting as a 2W controller (the role a hub such as a TaHoma
+// plays), ported from laberning/home_io_control:
 //   - PairingEngine (pairing_engine.cpp): discover_and_pair(),
 //     pair_declared_device() and the scan_paired_devices roll-call (roll_call.cpp);
 //   - ExchangeEngine::send_and_receive() (exchange_engine.cpp): the attempt

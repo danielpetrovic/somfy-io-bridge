@@ -45,19 +45,17 @@ def validate_hex_string(length):
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(IOHCComponent),
-        # This bridge's own 2W controller identity (the box/TaHoma-like
-        # role, see iohc_controller2w.h) - one shared identity for the whole
-        # bridge, unlike each cover's own per-motor node/key. Optional:
-        # bonded identity from YAML/secrets.yaml instead of a randomly
-        # generated one that only lives in this board's own flash. If a
-        # board ever dies, a replacement flashed with the same
-        # controller_address/system_key reproduces the exact same identity
-        # - no re-bonding needed for any already-2W-bonded motor. Leave
-        # unset to keep the original random-generate-and-persist-on-device
-        # behavior - this is the current default for every install, since
-        # no real 2W bond has yet succeeded on any of them (see
-        # io-2w-protocol.md). controller_address = 6 hex chars (3 bytes),
-        # system_key = 32 hex chars (16 bytes, AES-128).
+        # This bridge's own 2W controller identity (the role a hub such as
+        # a TaHoma plays, see iohc_controller2w.h): one shared identity for
+        # the whole bridge, unlike each cover's own per-motor node/key.
+        # Optional: set it from YAML/secrets.yaml instead of a randomly
+        # generated one that only lives in this board's own flash, so a
+        # replacement board flashed with the same
+        # controller_address/system_key keeps every Two-Way motor paired.
+        # Set it before pairing any motor with Program (2W); changing it
+        # afterwards unpairs them all. Leave unset to generate a random
+        # identity on the board. controller_address = 6 hex chars (3
+        # bytes), system_key = 32 hex chars (16 bytes, AES-128).
         cv.Optional(CONF_CONTROLLER_ADDRESS, default=""): validate_hex_string(6),
         cv.Optional(CONF_SYSTEM_KEY, default=""): cv.sensitive(validate_hex_string(32)),
     }

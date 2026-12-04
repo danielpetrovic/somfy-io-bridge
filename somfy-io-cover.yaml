@@ -9,8 +9,9 @@
 # on-device instead, see README's "Board-independent identity" section), and
 # optionally `broadcast_type` (see README's "Broadcast type caveat"), and
 # `motor_address` (the motor's own 3-byte address, completely different
-# from node/key; needed for Program (2W), Two-Way mode and the RSSI sensor,
-# see README's "Two-Way (2W)" section for how to find it).
+# from node/key; needed for pairing by address with Program (2W), Two-Way
+# mode and the RSSI sensor, see README's "Two-Way (2W)" section for how to
+# find it).
 # `${cover_id}_device` must exist in the main file's `esphome.devices` list,
 # this is what makes each cover show up as its own HA device.
 # `my_pattern` selects the My/Set My wire pattern this motor needs - see
@@ -118,8 +119,8 @@ button:
     cover_id: ${cover_id}
     type: prog2w
     entity_category: config
-  # Direct My button - sends Vent (main=0xd8), the real My/favorite-position
-  # command (confirmed via a live TaHoma capture), and updates the cover's
+  # Direct My button - sends Vent (main=0xd8), the My/favorite-position
+  # command (the same value a hub sends), and updates the cover's
   # own displayed position/state the same way the position-slider path does.
   # Exists as its own button (not just reachable via the position slider)
   # since HA's slider only reliably reaches a clean middle value on some UIs.
@@ -129,9 +130,9 @@ button:
     device_id: ${cover_id}_device
     cover_id: ${cover_id}
     type: my
-  # Identify/locate (cmd 0x1E) - no physical remote has this, only known
-  # from a real captured TaHoma frame and modeled as a best-guess signed 1W
-  # frame (see iohc_remote1w.cpp), confirmed working against real hardware.
+  # Identify/locate (cmd 0x1E) - no physical remote has this; hubs send it
+  # over 2W, and this sends it as a signed 1W frame (see
+  # iohc_remote1w.cpp), which motors accept.
   # Split into 3 buttons matching Overkiz's own 3 distinct actions exactly:
   # Identify is the one-shot "blink to locate" version most automations
   # would use; Start/Stop Identify are for a manual continuous blink.
