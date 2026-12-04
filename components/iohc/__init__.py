@@ -26,6 +26,8 @@ IOHCComponent = iohc_ns.class_("IOHCComponent", cg.Component)
 
 CONF_CONTROLLER_ADDRESS = "controller_address"
 CONF_SYSTEM_KEY = "system_key"
+CONF_PAIRING_DISCOVERY_LISTEN_CHANNELS = "pairing_discovery_listen_channels"
+CONF_PAIRING_DISCOVERY_SEND_CHANNELS = "pairing_discovery_send_channels"
 
 
 def validate_hex_string(length):
@@ -58,6 +60,17 @@ CONFIG_SCHEMA = cv.Schema(
         # bytes), system_key = 32 hex chars (16 bytes, AES-128).
         cv.Optional(CONF_CONTROLLER_ADDRESS, default=""): validate_hex_string(6),
         cv.Optional(CONF_SYSTEM_KEY, default=""): cv.sensitive(validate_hex_string(32)),
+        # Discover & Pair channels, laberning/home_io_control's tuning keys of
+        # the same names and values. The defaults suit every motor seen so
+        # far; `all` is for a motor that never answers discovery: listen on
+        # all three channels during the wait, or send the three attempts on
+        # 868.95, 868.25 and 869.85 MHz in turn.
+        cv.Optional(CONF_PAIRING_DISCOVERY_LISTEN_CHANNELS, default="skip_request"): cv.one_of(
+            "skip_request", "all", lower=True
+        ),
+        cv.Optional(CONF_PAIRING_DISCOVERY_SEND_CHANNELS, default="request"): cv.one_of(
+            "request", "all", lower=True
+        ),
     }
 ).extend(cv.COMPONENT_SCHEMA)
 
@@ -69,3 +82,7 @@ async def to_code(config):
         cg.add(var.set_fixed_controller_address(config[CONF_CONTROLLER_ADDRESS]))
     if config[CONF_SYSTEM_KEY]:
         cg.add(var.set_fixed_system_key(config[CONF_SYSTEM_KEY]))
+    if config[CONF_PAIRING_DISCOVERY_LISTEN_CHANNELS] == "all":
+        cg.add(var.controller2w().set_discovery_listen_all_channels(True))
+    if config[CONF_PAIRING_DISCOVERY_SEND_CHANNELS] == "all":
+        cg.add(var.controller2w().set_discovery_send_all_channels(True))

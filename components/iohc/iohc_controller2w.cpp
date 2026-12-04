@@ -992,13 +992,28 @@ namespace IOHC {
     void IOHCController2W::send_discovery_attempt_(uint8_t attempt) {
         discovery_attempt_ = attempt;
         iohcPacket *packet = build_request_(BROADCAST_DISCOVER, CMD_DISCOVER_REQ, nullptr, 0, true, true, false);
+        // laberning's discovery_request_freq(): every attempt on CH2, or with
+        // pairing_discovery_send_channels `all` CH2, CH1 and CH3 in turn.
+        const uint32_t request_freq =
+            discovery_send_all_ ? SCAN_CHANNELS[(attempt - 1U) % 3] : static_cast<uint32_t>(CHANNEL2);
         // A discovery reply essentially never lands back on the request
-        // channel: the wait listens on the two others.
-        if (owner_ != nullptr) owner_->set_hop_plan(esphome::iohc::IOHCComponent::HopPlan::SKIP_FREQ, CHANNEL2);
+        // channel: the wait listens on the two others, or on all three with
+        // pairing_discovery_listen_channels `all` (laberning's
+        // ROTATE_ALL_CHANNELS, for a device whose replies might be missed).
+        if (owner_ != nullptr) {
+            if (discovery_listen_all_)
+                owner_->set_hop_plan(esphome::iohc::IOHCComponent::HopPlan::ALL);
+            else
+                owner_->set_hop_plan(esphome::iohc::IOHCComponent::HopPlan::SKIP_FREQ, request_freq);
+        }
+        if (discovery_listen_all_ || discovery_send_all_)
+            ESP_LOGI(TAG, "Discovery attempt %u: sending on %lu Hz, listening on %s", attempt,
+                     static_cast<unsigned long>(request_freq),
+                     discovery_listen_all_ ? "all channels" : "the other two channels");
         step_ = PairStep::DISCOVERY_WAIT;
         step_due_ms_ = esphome::millis() + 0x7FFFFFFF;
         const uint8_t frame_len = packet->buffer_length;
-        send_fixed_channel_(packet, CHANNEL2, START_PREAMBLE_BYTES);
+        send_fixed_channel_(packet, request_freq, START_PREAMBLE_BYTES);
         step_due_ms_ = esphome::millis() + tx_time_ms_(START_PREAMBLE_BYTES, frame_len) + PAIRING_DISCOVERY_WAIT_MS;
     }
 
