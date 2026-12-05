@@ -104,6 +104,12 @@ namespace Radio {
     void setStandby();
     void setTx();
     void setRx();
+    // RegRxConfig as set in initRegisters(): AFC and AGC auto, RX triggered
+    // by PreambleDetect, restart on collision. retune() writes it again with
+    // RestartRxWithPllLock to restart the receiver on the new channel.
+    static constexpr uint8_t RX_CONFIG_VALUE = RF_RXCONFIG_AFCAUTO_ON | RF_RXCONFIG_AGCAUTO_ON |
+                                               RF_RXCONFIG_RXTRIGER_PREAMBLEDETECT |
+                                               RF_RXCONFIG_RESTARTRXONCOLLISION_ON;
     void setPreambleLength(uint16_t preambleLen);
     void clearBuffer();
     void clearFlags();

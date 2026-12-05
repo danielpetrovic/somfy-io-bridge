@@ -14,6 +14,13 @@
    limitations under the License.
  */
 
+/*
+   Portions of this file are ported from laberning/home_io_control
+   (https://github.com/laberning/home_io_control), MIT License,
+   Copyright (c) 2026-present Lars Berning and other contributors.
+   See LICENSES/MIT-home_io_control.txt.
+ */
+
 #include <esp32-hal-gpio.h>
 #include <map>
 #include "esp_log.h"
@@ -235,6 +242,13 @@ namespace IOHC {
         if (this->scan_freqs != nullptr && this->currentFreqIdx < this->num_freqs) {
             this->scan_freqs[this->currentFreqIdx] = freq_hz;
         }
+        // A retune in RX (FastHop: FRF only, no mode change) keeps the
+        // receiver's state from the old channel: PreambleDetect stays latched
+        // and AGC/AFC stay where a preamble, or noise, left them. Restarting
+        // the chain clears both, so the next channel's preamble detection is
+        // its own (laberning/home_io_control's RadioSX1276::change_frequency()).
+        if ((Radio::readByte(REG_OPMODE) & ~RF_OPMODE_MASK) == RF_OPMODE_RECEIVER)
+            Radio::writeByte(REG_RXCONFIG, Radio::RX_CONFIG_VALUE | RF_RXCONFIG_RESTARTRXWITHPLLLOCK);
     }
 
 /**
@@ -394,6 +408,11 @@ void iohcRadio::startQueuedSend() {
     // Send first packet immediately
     Radio::setStandby();
     Radio::clearFlags();
+    // The receiver and the transmitter share one FIFO, and neither RX to
+    // standby nor standby to TX clears it: a reception cut short by this
+    // switch would leave its bytes in front of the frame. Setting FifoOverrun
+    // empties the FIFO (laberning/home_io_control's send_packet()).
+    Radio::writeByte(REG_IRQFLAGS2, RF_IRQFLAGS2_FIFOOVERRUN);
     Radio::writeBytes(REG_FIFO, packet->payload.buffer, packet->buffer_length);
     Radio::setTx();
     tx_attempt_started_us_ = esp_timer_get_time();
@@ -505,6 +524,11 @@ void iohcRadio::onTxTicker(void *arg) {
     Radio::setPreambleLength(SHORT_PREAMBLE_MS);
     Radio::setStandby();
     Radio::clearFlags();
+    // The receiver and the transmitter share one FIFO, and neither RX to
+    // standby nor standby to TX clears it: a reception cut short by this
+    // switch would leave its bytes in front of the frame. Setting FifoOverrun
+    // empties the FIFO (laberning/home_io_control's send_packet()).
+    Radio::writeByte(REG_IRQFLAGS2, RF_IRQFLAGS2_FIFOOVERRUN);
     Radio::writeBytes(REG_FIFO, packet->payload.buffer, packet->buffer_length);
     Radio::setTx();
     radio->tx_attempt_started_us_ = esp_timer_get_time();
