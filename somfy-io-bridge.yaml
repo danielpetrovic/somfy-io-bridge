@@ -22,7 +22,7 @@ esphome:
   min_version: 2026.11.0
   project:
     name: "danielpetrovic.Somfy IO Bridge"
-    version: "2.0.1"
+    version: "2.1.0"
   # The vendored radio stack talks to the SX1276 directly via Arduino's SPI
   # library, and the 1W pairing/command layer persists bonded remote
   # identities via Arduino's Preferences (NVS) library. Neither gets picked
@@ -153,6 +153,9 @@ api:
   # pair_device: the key exchange straight to a device a cover declares as
   # its motor_address, without discovery; open the device's pairing window
   # first. scan_paired_devices: the same roll-call as the button below.
+  # discover_and_pair: the search a cover's Program (2W) runs when it has
+  # no motor_address (laberning's Discover & Pair button), for any device;
+  # open exactly one device's pairing window first.
   actions:
     - action: pair_device
       variables:
@@ -162,6 +165,9 @@ api:
     - action: scan_paired_devices
       then:
         - lambda: id(iohc_hub).controller2w().scan_paired_devices();
+    - action: discover_and_pair
+      then:
+        - lambda: id(iohc_hub).controller2w().discover_and_pair();
 
 ota:
   - platform: esphome
@@ -355,6 +361,11 @@ packages:
 i2c:
   sda: GPIO21
   scl: GPIO22
+  # A display redraw runs in ESPHome's main loop, which also answers a motor's
+  # status report. At ESPHome's default 50 kHz a full redraw of this display
+  # takes about 190 ms, longer than a motor waits for the challenge; at
+  # 400 kHz it takes about 25 ms.
+  frequency: 400kHz
 
 # Exposes free heap/block/fragmentation, loop time, and reset reason -
 # only loop_time and reset_reason are actually used below (see their own
@@ -472,15 +483,15 @@ switch:
   # remote press included), switching the cover to One-Way or turning this
   # off drops the resend. Any other refusal is an answer and is not resent.
   # One-Way: a 1W command gets no reply, but the motor's status answer
-  # (overheard when TaHoma polls it, about 35 s after the command) carries its
-  # real position. With this on, every Open/Close/Position waits for a status
+  # (overheard when a hub polls it; a TaHoma does about 35 s after the
+  # command) carries its real position. With this on, every Open/Close/Position waits for a status
   # answer that matches the target; without one after 60 s plus the travel
   # time the same command is sent again, at most twice, and a command still
   # unconfirmed after that is logged as a warning. The cover also takes over
   # the real position when an answer disagrees with its estimate (only while
   # idle and long after our last command). Nothing is resent unless a status
-  # answer was heard within the last 6 hours (TaHoma gone), and the state is
-  # kept across reboots. This part needs a controller such as TaHoma that
+  # answer was heard within the last 6 hours (no hub polling), and the state
+  # is kept across reboots. This part needs a hub, such as a TaHoma, that
   # polls the motors.
   - platform: template
     name: "Confirm And Resend"
@@ -498,6 +509,52 @@ switch:
           format: "Confirm And Resend turned OFF"
           level: INFO
       - lambda: id(iohc_hub).set_confirm_resend_wanted(false);
+  # Transmit power of the bridge's radio: off = 17 dBm (the default, also
+  # without this switch), on = 20 dBm. Boost is at your own risk: it uses the
+  # radio's +20 dBm mode, meant for a low duty cycle, and the legal limit at
+  # 868 MHz in Europe is 25 mW (about 14 dBm) radiated in most of the band.
+  # Applied before the next transmission, kept across reboots.
+  - platform: template
+    name: "TX Power Boost"
+    icon: mdi:antenna
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+    turn_on_action:
+      - logger.log:
+          format: "TX Power Boost on (20 dBm)"
+          level: INFO
+      - lambda: id(iohc_hub).set_tx_power(20);
+    turn_off_action:
+      - logger.log:
+          format: "TX Power Boost off (17 dBm)"
+          level: INFO
+      - lambda: id(iohc_hub).set_tx_power(17);
+  # Discover & Pair escape hatch for a motor that never answers it: send the
+  # three discovery attempts on 868.95, 868.25 and 869.85 MHz in turn and
+  # listen on all three channels while waiting (laberning/home_io_control's
+  # pairing_discovery_send_channels / _listen_channels `all`). Off is right
+  # for almost every motor.
+  - platform: template
+    name: "Discovery On All Channels (2W)"
+    icon: mdi:radio-tower
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+    turn_on_action:
+      - logger.log:
+          format: "Discovery On All Channels turned ON"
+          level: INFO
+      - lambda: |-
+          id(iohc_hub).controller2w().set_discovery_listen_all_channels(true);
+          id(iohc_hub).controller2w().set_discovery_send_all_channels(true);
+    turn_off_action:
+      - logger.log:
+          format: "Discovery On All Channels turned OFF"
+          level: INFO
+      - lambda: |-
+          id(iohc_hub).controller2w().set_discovery_listen_all_channels(false);
+          id(iohc_hub).controller2w().set_discovery_send_all_channels(false);
   # Blanks the OLED without cutting power - useful for a wall-mounted unit at
   # night, and reduces long-term burn-in. Reflects real hardware state
   # (is_on()), not just an assumed toggle.
@@ -583,12 +640,17 @@ font:
     size: 14
 
 # Per-cover pages: name on line 1, the cover's position on line 2 (in
-# Two-Way mode the position the motor reported).
+# Two-Way mode the position the motor reported), on line 3 the RSSI of the
+# last frame heard from its motor (the cover's RSSI sensor).
 display:
   - platform: ssd1306_i2c
     id: oled
     model: "SSD1306 128x64"
     address: 0x3C
+    # Redrawn once per page change by page_cycle_interval below, not on a
+    # timer of its own: every redraw sends the whole screen and holds up
+    # ESPHome's main loop while it does.
+    update_interval: never
     # Low by default (adjustable via the Display Brightness number) - plenty
     # readable up close, and reduces long-term OLED burn-in risk.
     contrast: 0.1
@@ -597,68 +659,91 @@ display:
         lambda: |-
           it.printf(0, 0, id(my_font), "Bedroom Left");
           it.printf(0, 20, id(my_font), "%.0f%%", id(bedroom_left_shutter_io)->position * 100.0f);
+          const float rssi = id(bedroom_left_shutter_io_rssi)->has_state() ? id(bedroom_left_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_bedroom_middle
         lambda: |-
           it.printf(0, 0, id(my_font), "Bedroom Middle");
           it.printf(0, 20, id(my_font), "%.0f%%", id(bedroom_middle_shutter_io)->position * 100.0f);
+          const float rssi = id(bedroom_middle_shutter_io_rssi)->has_state() ? id(bedroom_middle_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_bedroom_right
         lambda: |-
           it.printf(0, 0, id(my_font), "Bedroom Right");
           it.printf(0, 20, id(my_font), "%.0f%%", id(bedroom_right_shutter_io)->position * 100.0f);
+          const float rssi = id(bedroom_right_shutter_io_rssi)->has_state() ? id(bedroom_right_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_gameroom_left
         lambda: |-
           it.printf(0, 0, id(my_font), "Gameroom Left");
           it.printf(0, 20, id(my_font), "%.0f%%", id(gameroom_left_shutter_io)->position * 100.0f);
+          const float rssi = id(gameroom_left_shutter_io_rssi)->has_state() ? id(gameroom_left_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_gameroom_right
         lambda: |-
           it.printf(0, 0, id(my_font), "Gameroom Right");
           it.printf(0, 20, id(my_font), "%.0f%%", id(gameroom_right_shutter_io)->position * 100.0f);
+          const float rssi = id(gameroom_right_shutter_io_rssi)->has_state() ? id(gameroom_right_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_garden
         lambda: |-
           it.printf(0, 0, id(my_font), "Garden");
           it.printf(0, 20, id(my_font), "%.0f%%", id(garden_shutter_io)->position * 100.0f);
+          const float rssi = id(garden_shutter_io_rssi)->has_state() ? id(garden_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_gym
         lambda: |-
           it.printf(0, 0, id(my_font), "Gym");
           it.printf(0, 20, id(my_font), "%.0f%%", id(gym_shutter_io)->position * 100.0f);
+          const float rssi = id(gym_shutter_io_rssi)->has_state() ? id(gym_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_hallway
         lambda: |-
           it.printf(0, 0, id(my_font), "Hallway");
           it.printf(0, 20, id(my_font), "%.0f%%", id(hallway_shutter_io)->position * 100.0f);
+          const float rssi = id(hallway_shutter_io_rssi)->has_state() ? id(hallway_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_kitchen
         lambda: |-
           it.printf(0, 0, id(my_font), "Kitchen");
           it.printf(0, 20, id(my_font), "%.0f%%", id(kitchen_shutter_io)->position * 100.0f);
+          const float rssi = id(kitchen_shutter_io_rssi)->has_state() ? id(kitchen_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_living_room
         lambda: |-
           it.printf(0, 0, id(my_font), "Living Room");
           it.printf(0, 20, id(my_font), "%.0f%%", id(living_room_shutter_io)->position * 100.0f);
+          const float rssi = id(living_room_shutter_io_rssi)->has_state() ? id(living_room_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_office
         lambda: |-
           it.printf(0, 0, id(my_font), "Office");
           it.printf(0, 20, id(my_font), "%.0f%%", id(office_shutter_io)->position * 100.0f);
+          const float rssi = id(office_shutter_io_rssi)->has_state() ? id(office_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_roof_terrace
         lambda: |-
           it.printf(0, 0, id(my_font), "Roof Terrace");
           it.printf(0, 20, id(my_font), "%.0f%%", id(roof_terrace_shutter_io)->position * 100.0f);
+          const float rssi = id(roof_terrace_shutter_io_rssi)->has_state() ? id(roof_terrace_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_shed_alleyway
         lambda: |-
           it.printf(0, 0, id(my_font), "Shed Alleyway");
           it.printf(0, 20, id(my_font), "%.0f%%", id(shed_alleyway_shutter_io)->position * 100.0f);
+          const float rssi = id(shed_alleyway_shutter_io_rssi)->has_state() ? id(shed_alleyway_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_shed_garden
         lambda: |-
           it.printf(0, 0, id(my_font), "Shed Garden");
           it.printf(0, 20, id(my_font), "%.0f%%", id(shed_garden_shutter_io)->position * 100.0f);
+          const float rssi = id(shed_garden_shutter_io_rssi)->has_state() ? id(shed_garden_shutter_io_rssi)->state : NAN;
+          if (std::isnan(rssi)) it.print(0, 40, id(my_font), "-- dBm"); else it.printf(0, 40, id(my_font), "%.1f dBm", rssi);
       - id: page_status
         lambda: |-
           it.printf(0, 0, id(my_font), "Somfy IO Bridge");
-          // Hub-level LoRa packet count/RSSI (any source, not attributed to
-          // any motor) dropped from this page - now that every cover's own
-          // page shows its own real RSSI (see above), an unattributed
-          // "last packet, whoever it was from" number added little. WiFi
-          // Signal shown here instead - this board's own radio link to the
-          // network, not the LoRa side at all, but still a genuinely useful
-          // at-a-glance health stat for this page.
+          // This board's Wi-Fi signal and IP address; each motor's RSSI is
+          // on its cover's page.
           if (id(wifi_signal_sensor)->has_state()) {
             it.printf(0, 20, id(my_font), "WiFi: %.0fdBm", id(wifi_signal_sensor)->state);
           } else {
@@ -671,3 +756,4 @@ interval:
     interval: 2s
     then:
       - display.page.show_next: oled
+      - component.update: oled

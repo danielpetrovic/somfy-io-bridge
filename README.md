@@ -268,7 +268,7 @@ Steps:
 What pairing changes:
 - The motor now holds this bridge's system key instead of its previous hub's (see the warning above). Remove the device from the hub's app if you want, the motor ignores the hub. Re-adding it in the hub's app should give the hub its key back (not tested here), and this bridge then needs the cover set back to `One-Way`.
 - The motor's physical 1W remotes keep working.
-- `Scan Paired Devices (2W)` lists every motor that holds this bridge's key.
+- `Scan Paired Devices (2W)` lists every motor that holds this bridge's key and answers. A scan takes about 14 s, during which the bridge does nothing else, and it can miss a motor on a weak link: run it again if one is missing.
 
 ### In use
 
@@ -276,12 +276,12 @@ What pairing changes:
 - Each Two-Way cover is read 5 s after boot, so Home Assistant shows its real position after a restart.
 - `battery: "true"` (per cover) adds a **Battery Low** binary sensor (device class battery, so low-battery notifications pick it up) and a **Battery** text sensor (High / Medium / Low, as the TaHoma app shows it), from the coarse level a battery or solar motor puts in every status reply and status update. Nothing extra is sent. A mains motor reports no level; its entities then stay without a state and the log says so once. Every `Device ...: stopped/moving` log line shows `battery=`.
 - `status_refresh_interval` (per cover, off by default, at least `1min`) reads the motor whenever it has reported nothing for that long, so a move made with a physical remote shows up within the interval. `5min` suits a mains motor; a battery motor is woken by every read, so use an hour or more, or leave it off.
-- The `Try ... (heard X preamble(s), Y frame(s))` log lines say whether a missing reply arrived corrupted (a preamble, no frame) or not at all.
-- Optional: to keep the bridge's log in Home Assistant, turn on "Subscribe to logs from the device" in the ESPHome integration's options for the bridge (Settings → Devices & services → ESPHome → the bridge → Configure). Home Assistant's log level for the ESPHome integration decides how much is kept (by default warnings and errors, which include a 2W command that failed after its retries). Leave Debug Logging off while it is on, or the log fills up quickly. "Allow the device to perform Home Assistant actions" is not needed for this bridge.
+- The `Try ... (heard X sync word(s), Y frame(s))` log lines say whether a missing reply arrived corrupted (a sync word, no frame) or not at all.
+- Optional: to keep the bridge's log in Home Assistant, turn on "Subscribe to logs from the device" in the ESPHome integration's options for the bridge (Settings → Devices & services → ESPHome → the bridge → Configure). Home Assistant's log level for the ESPHome integration decides how much is kept (by default warnings and errors, which include a 2W command that failed after its retries). Leave Debug Logging off while it is on, or the log fills up quickly. "Allow the device to perform Home Assistant actions" is not needed for this bridge. During a search for a motor (`Program (2W)` without a `motor_address`, or the `discover_and_pair` action) and a `Scan Paired Devices (2W)`, every attempt logs one `RSSI` line with, per channel, the strongest signal level heard while waiting for replies and how many readings reached the busy level: a strong level without a decoded reply means a reply was on the air but not received, nothing above the busy level means no device answered.
 
 ### Known limitations
 
-- **Discover & Pair** (`Program (2W)` without a `motor_address`): the Somfy io motors tested here never answer a discovery broadcast, even with their pairing window open, so pairing needs the `motor_address`.
+- **Discover & Pair** (`Program (2W)` without a `motor_address`, or the `discover_and_pair` action): a motor that already holds a 2W key (this bridge's or a hub's) does not answer a discovery broadcast, even with its pairing window open; pair it by its `motor_address` instead.
 - A move made with a physical remote shows in Home Assistant only at the next read; reading the motor right after a remote press (laberning's linked remotes) is not ported yet.
 - While a 2W exchange runs the bridge does nothing else, up to 2.5 s for a command (the same as laberning's component).
 
@@ -311,15 +311,16 @@ All of the above confirmed working against real motors, including pairing/unpair
 - The motor's real position and direction (opening/closing) in Home Assistant, read while the motor moves until it reports itself at rest.
 - A status read 5 s after boot, so Home Assistant shows the real position after a restart, and an optional per-cover status refresh (`status_refresh_interval`) that picks up moves made with a physical remote.
 - Battery and solar motors: woken with the long preamble (`low_power: "true"`), and the Battery Low and Battery (High / Medium / Low) sensors from the level the motor reports in every status (`battery: "true"`).
-- Per-cover RSSI sensor (every frame heard from the motor, 1W or 2W; needs `motor_address`).
-- `Scan Paired Devices (2W)` button and `scan_paired_devices` action, listing every motor that holds this bridge's key.
+- Per-cover RSSI sensor (every frame heard from the motor, 1W or 2W, measured while the frame arrives; needs `motor_address`).
+- `Scan Paired Devices (2W)` button and `scan_paired_devices` action, listing every motor that holds this bridge's key (run it again if one is missing).
+- `discover_and_pair` action: the search for a motor in its pairing window (Discover & Pair), for a motor no cover declares yet. If a motor never answers it, the **Discovery On All Channels (2W)** switch sends the attempts on all three channels and listens on all three while waiting; leave it off otherwise.
 - Confirm And Resend switch (Two-Way part): a command the motor answered none of its tries, or answered "session interrupted" (refused with 0x70 to 0x77), is sent again 30 s later, at most twice, unless a newer command, a report that shows the command arrived, or a report of a movement (a remote press included) comes first.
 
 All of the above confirmed working against real motors: 14 Somfy io shutters (5 mains-powered, 9 battery/solar) in daily Two-Way use. The 2W engine is ported from `laberning/home_io_control` - see [Two-Way (2W)](#two-way-2w) above, including its known limitations.
 
 ## Files
 
-- `somfy-io-bridge.yaml`: the device config (radio setup, Wi-Fi/API/OTA, OLED display, diagnostic entities (WiFi Signal, Uptime, Loop Time, Restart Reason, Restart), configuration entities (Display, Display Brightness, Display Page Interval, Confirm And Resend, Scan Paired Devices (2W)), the Debug Logging switch, the bridge's fixed 2W controller identity, and one `packages:` entry per physical cover).
+- `somfy-io-bridge.yaml`: the device config (radio setup, Wi-Fi/API/OTA, OLED display, diagnostic entities (WiFi Signal, Uptime, Loop Time, Restart Reason, Restart), configuration entities (Display, Display Brightness, Display Page Interval, TX Power Boost, Confirm And Resend, Discovery On All Channels (2W), Scan Paired Devices (2W)), the Debug Logging switch, the bridge's fixed 2W controller identity, and one `packages:` entry per physical cover).
 - `somfy-io-cover.yaml`: reusable package template (cover, Program (1W), Program (2W), My, Set My, Identify/Start/Stop Identify buttons, Mode select, Tilt Support and Invert Direction switches, Travel Time Open/Close (1W) numbers, RSSI sensor, and with `battery` the Battery Low and Battery sensors), instantiated per cover via substitution variables (`cover_id`, `cover_name`, `device_class`, `node`, `key`, `broadcast_type`, `motor_address` - required for Program (2W)/Two-Way mode, see [Two-Way (2W)](#two-way-2w), `low_power`, `status_refresh_interval`, `battery`, `my_pattern` - see [Tilt Support switch](#tilt-support-switch), `invert` - see [Direction inversion](#direction-inversion), `travel_time_open`/`travel_time_close` - see [Travel time](#travel-time)).
 - `components/iohc/`: this repo's own `external_component` - fetched automatically via `external_components: type: git` in `somfy-io-bridge.yaml` (see Setup above), no manual copying needed.
   - Flat directory (no subdirectories except `cover/`, `button/`, `select/`, `switch/`, `number/`, `sensor/`) - matches both git-source's auto-detection (`components/` at the repo root) and, historically, the only structure ESPHome's local-component loader supports, if you ever switch back to `type: local` for local development - see the comment in `iohc.h` for why.
@@ -331,11 +332,15 @@ All of the above confirmed working against real motors: 14 Somfy io shutters (5 
 
 ## OLED display
 
-The onboard SSD1306 cycles through a page per physical cover (name + current position) plus a shared status page (device IP, WiFi signal), switching automatically every 3 seconds.
+The onboard SSD1306 cycles through a page per physical cover (name, current position, and the RSSI of the last frame heard from its motor) plus a shared status page (device IP, WiFi signal), switching every 2 seconds by default (the Display Page Interval number). The screen is redrawn once per page change.
+
+`somfy-io-bridge.yaml` runs the display's I2C bus at 400 kHz (`frequency: 400kHz` under `i2c:`). A redraw runs in ESPHome's main loop, which also answers a motor's own status report, and at ESPHome's default of 50 kHz a redraw takes about 190 ms, longer than a motor waits for that answer. Keep that line if you keep your own copy of the file.
 
 ## Board-specific notes
 
 Tested and working on the LilyGO TTGO T3 LoRa32 **868MHz** V1.6.1 specifically. Requires the `arduino` framework (not `esp-idf`) since the vendored radio code uses Arduino's `SPI`/`Preferences` libraries directly - both are declared under `esphome: libraries:` in `somfy-io-bridge.yaml` since PlatformIO's dependency finder doesn't pick them up automatically from a local `external_component`.
+
+The radio transmits at 17 dBm by default (the radio setup of laberning/home_io_control). The **TX Power Boost** switch (config entity) raises it to 20 dBm from Home Assistant; it is applied before the next transmission and kept across reboots, and without that switch in your YAML the bridge stays at 17 dBm. Boost is at your own risk: it uses the radio's +20 dBm mode, which is meant for a low duty cycle, and the legal limit at 868 MHz in Europe is 25 mW (about 14 dBm) radiated power in most of the band.
 
 ---
 
@@ -364,13 +369,13 @@ If you've come across any of these separately and are wondering how they compare
 | Radio driver | Original | Original | Built on nicolas5000 | Ported from rspaargaren¹ |
 | 1W bonding | Implemented, unsupported | Passive-only² | **Implemented** (enrolls as a remote) | **Implemented, stable** |
 | 1W control | Implemented | Not implemented | **Implemented** (open, close, stop, favourite, position from travel time) | **Implemented, stable** (also Set My, Identify, the My pattern for tilting blinds, Confirm And Resend) |
-| 2W bonding | Implemented, "unstable" | **Confirmed working** | **Confirmed working** (Discover & Pair, by address, key extraction) | **Confirmed working** (by address) |
+| 2W bonding | Implemented, "unstable" | **Confirmed working** | **Confirmed working** (Discover & Pair, by address, key extraction) | **Confirmed working** (by address), Discover & Pair implemented |
 | 2W control | Implemented | **Confirmed, w/ position** | **Confirmed, w/ position**, tilt | **Confirmed, w/ position**, battery level |
 | Keep an existing hub on the same motor | - | - | **Yes** (key extraction from TaHoma or KLF 200) | No: 2W pairing takes the motor from its hub; 1W works alongside any hub |
 | 1W and 2W on one cover | - | - | Separate: a 1W identity has its own cover entity | **One cover**: the Mode select switches One-Way/Two-Way at runtime, without reflashing |
 | Remote presses in HA | - | - | **At once** (linked remotes) | At the next status read |
 | Tested on | - | - | Many devices and boards reported by users, plus a test suite of recorded radio frames and CI | 14 Somfy io shutters (5 mains, 9 battery/solar) in daily Two-Way use on its one board |
-| Releases | Tagged (latest v1.1.0, August 2026) | None | **None**: installs follow `main`, which changes most days | **Tagged semver releases** with release notes; a version can be pinned (`@v2.0.0`) |
+| Releases | Tagged (latest v1.1.0, August 2026) | None | **None**: installs follow `main`, which changes most days | **Tagged semver releases** with release notes; a version can be pinned (`@v2.1.0`) |
 | Scope | Broad - 1W+2W, OLED, web | Broad - 2W, CLI, Ethernet | Broad - many device types, radios and boards | Narrow - Somfy io covers on one board; 1W stable, 2W ported from laberning³ |
 
 ¹ Same "layered origin" pattern as laberning building on nicolas5000 - see above, not a claim this repo copies rspaargaren wholesale.

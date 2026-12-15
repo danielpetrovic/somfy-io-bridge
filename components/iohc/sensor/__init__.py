@@ -2,14 +2,9 @@
 
 - `rssi`: THIS bridge's own radio's signal strength for the last frame
   received from this cover's motor_address - any frame, 1W or 2W, decoded or
-  not. Distinct from Overkiz's own "RSSI Level"/"Discrete RSSI Level"
-  sensors, which reflect TaHoma's radio, not this board's - see
-  IOHCCover::update_last_rssi() in cover/iohc_cover.cpp. Requires
-  motor_address to be set on the cover.
-
-The former `target_closure` type is removed: a Two-Way cover reports its real
-position itself, and Confirm And Resend takes the overheard current position
-over into a One-Way cover.
+  not. A hub's own RSSI sensors (Overkiz "RSSI Level") describe the hub's
+  radio, not this board's - see IOHCCover::update_last_rssi() in
+  cover/iohc_cover.cpp. Requires motor_address to be set on the cover.
 """
 
 import esphome.codegen as cg

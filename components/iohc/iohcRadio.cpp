@@ -14,7 +14,15 @@
    limitations under the License.
  */
 
+/*
+   Portions of this file are ported from laberning/home_io_control
+   (https://github.com/laberning/home_io_control), MIT License,
+   Copyright (c) 2026-present Lars Berning and other contributors.
+   See LICENSES/MIT-home_io_control.txt.
+ */
+
 #include <esp32-hal-gpio.h>
+#include <cmath>
 #include <map>
 #include "esp_log.h"
 #include <queue>
@@ -35,7 +43,7 @@ namespace IOHC {
     volatile bool iohcRadio::send_lock = false;
     volatile iohcRadio::RadioState iohcRadio::radioState = iohcRadio::RadioState::IDLE;
     volatile bool iohcRadio::txComplete = false;
-    volatile uint32_t iohcRadio::preambles_detected = 0;
+    volatile uint32_t iohcRadio::syncs_detected = 0;
     volatile uint32_t iohcRadio::frames_completed = 0;
 
 
@@ -63,7 +71,7 @@ namespace IOHC {
             thread_notification = ulTaskNotifyTake(pdTRUE, xMaxBlockTime/*xNoDelay*/); // Attendre la notification
             if (thread_notification &&
                 (iohcRadio::radioState == iohcRadio::RadioState::PAYLOAD ||
-                 iohcRadio::radioState == iohcRadio::RadioState::PREAMBLE)) {
+                 iohcRadio::radioState == iohcRadio::RadioState::SYNC)) {
                 iohcRadio::tickerCounter((iohcRadio *) pvParameters);
             }
         }
@@ -75,7 +83,7 @@ namespace IOHC {
      * the interrupt service routine is complete.
      */
     void IRAM_ATTR handle_interrupt_fromisr() {
-        bool preamble = digitalRead(RADIO_PREAMBLE_DETECTED);
+        bool sync = digitalRead(RADIO_SYNC_DETECTED);
         bool payload = digitalRead(RADIO_PACKET_AVAIL);
         iohcRadio::txComplete = true;
 
@@ -93,10 +101,10 @@ namespace IOHC {
                     iohcRadio::frames_completed = iohcRadio::frames_completed + 1;
                 iohcRadio::setRadioState(iohcRadio::RadioState::PAYLOAD);
             //}
-        } else if (preamble) {
-            if (iohcRadio::radioState != iohcRadio::RadioState::PREAMBLE)
-                iohcRadio::preambles_detected = iohcRadio::preambles_detected + 1;
-            iohcRadio::setRadioState(iohcRadio::RadioState::PREAMBLE);
+        } else if (sync) {
+            if (iohcRadio::radioState != iohcRadio::RadioState::SYNC)
+                iohcRadio::syncs_detected = iohcRadio::syncs_detected + 1;
+            iohcRadio::setRadioState(iohcRadio::RadioState::SYNC);
         } else {
             iohcRadio::setRadioState(iohcRadio::RadioState::RX);
         }
@@ -125,29 +133,31 @@ namespace IOHC {
         Radio::initRegisters(MAX_FRAME_LEN);
         Radio::setCarrier(Radio::Carrier::Deviation, 19200);
         Radio::setCarrier(Radio::Carrier::Bitrate, 38400);
-        Radio::setCarrier(Radio::Carrier::Bandwidth, 250);
+        // RX/AFC bandwidth is set in Radio::initRegisters() (41.7 kHz).
         Radio::setCarrier(Radio::Carrier::Modulation, Radio::Modulation::FSK);
 
-        // Attach interrupts to Preamble detected and end of packet sent/received
-        /* TODO this is wrongly named and/or assigned, but work like that*/
+        // Interrupts: DIO0 = PayloadReady/PacketSent, DIO2 = SyncAddress
+        // (REG_DIOMAPPING1 in Radio::initRegisters()). DIO4 (PreambleDetect)
+        // is not wired on this board; the hop reads the preamble flag from
+        // RegIrqFlags1 instead (IOHCComponent::maybe_hop_()).
         //        printf("Starting TickTimer Handler...\n");
         //        TickTimer.attach_us(SM_GRANULARITY_US/*SM_GRANULARITY_MS*/, tickerCounter, this);
 #if defined(RADIO_SX127X)
         // attachInterrupt() alone doesn't put these pins through Arduino's
         // own pinMode() GPIO bookkeeping - later digitalRead() calls on them
-        // (the ISR-missed fallback poll in service(), and the preamble/
+        // (the ISR-missed fallback poll in service(), and the sync/
         // payload checks elsewhere) then trigger a harmless but constant
         // "IO 26/32 is not set as GPIO" warning from esp32-hal-gpio.c every
         // time. Explicit pinMode() here silences it.
         pinMode(RADIO_DIO0_PIN, INPUT);
         pinMode(RADIO_DIO2_PIN, INPUT);
         //        attachInterrupt(RADIO_PACKET_AVAIL, i_payload, CHANGE); //
-        //        attachInterrupt(RADIO_PREAMBLE_DETECTED, i_preamble, CHANGE); //
+        //        attachInterrupt(RADIO_SYNC_DETECTED, i_sync, CHANGE); //
         attachInterrupt(RADIO_DIO0_PIN, handle_interrupt_fromisr, RISING); //CHANGE); //
         //        attachInterrupt(RADIO_DIO1_PIN, handle_interrupt_fromisr, RISING); // CHANGE); //
         attachInterrupt(RADIO_DIO2_PIN, handle_interrupt_fromisr, RISING); //CHANGE); //
 #elif defined(CC1101)
-        attachInterrupt(RADIO_PREAMBLE_DETECTED, i_preamble, RISING);
+        attachInterrupt(RADIO_SYNC_DETECTED, i_sync, RISING);
 #endif
 
         callbackQueue = xQueueCreate(20, sizeof(struct Callback *));
@@ -220,6 +230,7 @@ namespace IOHC {
 
     void iohcRadio::recover_rx() {
         if (radioState == RadioState::TX) return;
+        rssi_latched_ = false;
         Radio::setStandby();
         Radio::clearFlags();
         Radio::setRx();
@@ -235,6 +246,15 @@ namespace IOHC {
         if (this->scan_freqs != nullptr && this->currentFreqIdx < this->num_freqs) {
             this->scan_freqs[this->currentFreqIdx] = freq_hz;
         }
+        // A level taken on the old channel says nothing about this one.
+        rssi_latched_ = false;
+        // A retune in RX (FastHop: FRF only, no mode change) keeps the
+        // receiver's state from the old channel: PreambleDetect stays latched
+        // and AGC/AFC stay where a preamble, or noise, left them. Restarting
+        // the chain clears both, so the next channel's preamble detection is
+        // its own (laberning/home_io_control's RadioSX1276::change_frequency()).
+        if ((Radio::readByte(REG_OPMODE) & ~RF_OPMODE_MASK) == RF_OPMODE_RECEIVER)
+            Radio::writeByte(REG_RXCONFIG, Radio::RX_CONFIG_VALUE | RF_RXCONFIG_RESTARTRXWITHPLLLOCK);
     }
 
 /**
@@ -274,15 +294,19 @@ namespace IOHC {
             return;
         }
 
-        if (radioState == iohcRadio::RadioState::PREAMBLE) {
+        if (radioState == iohcRadio::RadioState::SYNC) {
+            // A frame is arriving: take its signal level now, while it is on
+            // the air (see rssi_latched_ in iohcRadio.h).
+            if (!radio->rssi_latched_) {
+                radio->rssi_raw_ = Radio::readByte(REG_RSSIVALUE);
+                radio->rssi_latched_ = true;
+            }
             radio->tickCounter = 0;
             radio->preCounter = radio->preCounter + 1;
             //radio->preCounter += 1;
 
             //            if (_flags[0] & RF_IRQFLAGS1_SYNCADDRESSMATCH) radio->preCounter = 0;
-            // In case of Sync received resets the preamble duration
             if ((radio->preCounter * SM_GRANULARITY_US) >= SM_PREAMBLE_RECOVERY_TIMEOUT_US) {
-                // Avoid hanging on a too long preamble detect
                 Radio::clearFlags();
                 radio->preCounter = 0;
             }
@@ -393,7 +417,13 @@ void iohcRadio::startQueuedSend() {
 
     // Send first packet immediately
     Radio::setStandby();
+    Radio::applyTxPower();  // a changed TX Power takes effect here, in standby
     Radio::clearFlags();
+    // The receiver and the transmitter share one FIFO, and neither RX to
+    // standby nor standby to TX clears it: a reception cut short by this
+    // switch would leave its bytes in front of the frame. Setting FifoOverrun
+    // empties the FIFO (laberning/home_io_control's send_packet()).
+    Radio::writeByte(REG_IRQFLAGS2, RF_IRQFLAGS2_FIFOOVERRUN);
     Radio::writeBytes(REG_FIFO, packet->payload.buffer, packet->buffer_length);
     Radio::setTx();
     tx_attempt_started_us_ = esp_timer_get_time();
@@ -504,7 +534,13 @@ void iohcRadio::onTxTicker(void *arg) {
     // 📡 Send next packet (short preamble)
     Radio::setPreambleLength(SHORT_PREAMBLE_MS);
     Radio::setStandby();
+    Radio::applyTxPower();  // a changed TX Power takes effect here, in standby
     Radio::clearFlags();
+    // The receiver and the transmitter share one FIFO, and neither RX to
+    // standby nor standby to TX clears it: a reception cut short by this
+    // switch would leave its bytes in front of the frame. Setting FifoOverrun
+    // empties the FIFO (laberning/home_io_control's send_packet()).
+    Radio::writeByte(REG_IRQFLAGS2, RF_IRQFLAGS2_FIFOOVERRUN);
     Radio::writeBytes(REG_FIFO, packet->payload.buffer, packet->buffer_length);
     Radio::setTx();
     radio->tx_attempt_started_us_ = esp_timer_get_time();
@@ -590,9 +626,12 @@ bool queueCallback(IohcPacketDelegate* callback, iohcPacket* packet) {
         packetStamp = _g_payload_millis;
 #if defined(RADIO_SX127X)
         if (stats) {
-            iohc->rssi = static_cast<float>(Radio::readByte(REG_RSSIVALUE)) / -2.0f;
+            // The level taken when this frame started (NAN if that was not
+            // seen); reading RegRssiValue now would give the noise floor.
+            iohc->rssi = rssi_latched_ ? static_cast<float>(rssi_raw_) / -2.0f : NAN;
+            rssi_latched_ = false;
             int16_t thres = Radio::readByte(REG_RSSITHRESH);
-            iohc->snr = iohc->rssi > thres ? 0 : (thres - iohc->rssi);
+            iohc->snr = (std::isnan(iohc->rssi) || iohc->rssi > thres) ? 0 : (thres - iohc->rssi);
             //            iohc->lna = RF96lnaMap[ (Radio::readByte(REG_LNA) >> 5) & 0x7 ];
             int16_t f = (uint16_t) Radio::readByte(REG_AFCMSB);
             f = (f << 8) | (uint16_t) Radio::readByte(REG_AFCLSB);
@@ -696,17 +735,17 @@ bool queueCallback(IohcPacketDelegate* callback, iohcPacket* packet) {
     }
 
 /**
- * The `i_preamble` interrupt handler updates the radio state when a preamble is
- * detected on the current channel.
+ * The `i_sync` interrupt handler updates the radio state when a sync word is
+ * received on the current channel.
  */
-    void IRAM_ATTR iohcRadio::i_preamble() {
+    void IRAM_ATTR iohcRadio::i_sync() {
 #if defined(RADIO_SX127X)
-        bool preamble = digitalRead(RADIO_PREAMBLE_DETECTED);
+        bool sync = digitalRead(RADIO_SYNC_DETECTED);
 #elif defined(CC1101)
         __g_preamble = true;
-        bool preamble = __g_preamble;
+        bool sync = __g_preamble;
 #endif
-        iohcRadio::setRadioState(preamble ? iohcRadio::RadioState::PREAMBLE : iohcRadio::RadioState::RX);
+        iohcRadio::setRadioState(sync ? iohcRadio::RadioState::SYNC : iohcRadio::RadioState::RX);
     }
 
 /**
@@ -725,7 +764,7 @@ bool queueCallback(IohcPacketDelegate* callback, iohcPacket* packet) {
         case RadioState::IDLE:     return "IDLE";
         case RadioState::RX:       return "RX";
         case RadioState::TX:       return "TX";
-        case RadioState::PREAMBLE: return "PREAMBLE";
+        case RadioState::SYNC:     return "SYNC";
         case RadioState::PAYLOAD:  return "PAYLOAD";
         case RadioState::LOCKED:   return "LOCKED";
         case RadioState::ERROR:    return "ERROR";

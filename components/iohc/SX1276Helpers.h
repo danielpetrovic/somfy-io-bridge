@@ -104,9 +104,21 @@ namespace Radio {
     void setStandby();
     void setTx();
     void setRx();
+    // RegRxConfig as set in initRegisters(): AFC and AGC auto, RX triggered
+    // by PreambleDetect, restart on collision. retune() writes it again with
+    // RestartRxWithPllLock to restart the receiver on the new channel.
+    static constexpr uint8_t RX_CONFIG_VALUE = RF_RXCONFIG_AFCAUTO_ON | RF_RXCONFIG_AGCAUTO_ON |
+                                               RF_RXCONFIG_RXTRIGER_PREAMBLEDETECT |
+                                               RF_RXCONFIG_RESTARTRXONCOLLISION_ON;
     void setPreambleLength(uint16_t preambleLen);
     void clearBuffer();
     void clearFlags();
+    // Transmit power on PA_BOOST, 2 to 20 dBm (clamped), default 17 dBm.
+    // 2 to 17 dBm uses the normal PA; 18 to 20 dBm switches the +20 dBm PA DAC
+    // mode on (meant for a low duty cycle). setTxPower() only stores the value;
+    // applyTxPower() writes it, in standby before a transmission (and at init).
+    void setTxPower(int8_t dbm);
+    void applyTxPower(bool force = false);
     // Instantaneous RSSI in dBm (REG_RSSIVALUE, +-2dBm precision per the
     // RSSICONFIG smoothing already set in initRegisters()). Only meaningful
     // while the radio is in RX - used for Listen-Before-Talk (LBT) before a

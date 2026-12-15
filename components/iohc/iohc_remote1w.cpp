@@ -191,16 +191,12 @@ namespace IOHC {
             case RemoteButton::StartIdentify:
             case RemoteButton::StopIdentify: {
                 // 0x1E: identify/locate. Not documented in any 1W reference
-                // (no physical remote has this button) - only known from a
-                // real captured 2W TaHoma frame, which uses a bare 2-byte
-                // payload with no HMAC (2W leans on its own live
-                // challenge/response round trip for security instead). Since
-                // a 1W remote has no round trip to lean on, this is modeled
-                // as a self-signed frame (data[2]+sequence[2]+hmac[6]),
-                // following the same pattern as Pair/Remove (0x2e/0x39) -
-                // our own best-guess 1W-broadcast equivalent. Confirmed
-                // working against real hardware. Payload bytes match the
-                // real TaHoma capture exactly for all 3 variants.
+                // (no physical remote has this button). Hubs send it over 2W
+                // as a bare 2-byte payload without HMAC, authenticated by the
+                // challenge/response. 1W has no such round trip, so this is a
+                // self-signed frame (data[2]+sequence[2]+hmac[6]) like
+                // Pair/Remove (0x2e/0x39), with the same payload bytes as a
+                // hub's 2W frame for all 3 variants. Motors accept it.
                 auto *packet = new iohcPacket;
                 forge_packet(packet);
                 packet->payload.packet.header.CtrlByte1.asStruct.MsgLen += sizeof(_p0x1e);
@@ -272,20 +268,14 @@ namespace IOHC {
 
                 std::vector<iohcPacket *> packets2send{packet};
 
-                // EXPERIMENTAL, added 2026-07-10 to fix a real symptom: a
-                // bare Add got the motor to jog (partial ack) but left it
-                // still ignoring every subsequent movement command from us -
-                // see io-2w-protocol.md. A real captured Situo Add ceremony
-                // always follows Add with a burst of cmd=0x20 "private
-                // write" frames (main=0x0c00 once, then main[0]=0x05 with
-                // main[1] stepping 02,03,...,08, then a final 0xff sentinel)
-                // and a closing cmd=0x2e Pair confirmation - we only ever
-                // sent the bare Add. The _p0x20_13 struct shape is confirmed
-                // against the real capture (the sequence field increments
-                // exactly as expected across the burst), but the *meaning*
-                // of main[0]/main[1] is not independently confirmed, only
-                // mirrored from that one real capture - not proven on real
-                // hardware until tested.
+                // A bare Add makes the motor jog but leaves it ignoring the
+                // new remote's commands. A Situo's Add ceremony follows Add
+                // with a burst of cmd=0x20 "private write" frames
+                // (main=0x0c00 once, then main[0]=0x05 with main[1] stepping
+                // 02,03,...,08, then a final 0xff sentinel) and a closing
+                // cmd=0x2e Pair confirmation; this sends the same. The
+                // meaning of main[0]/main[1] is unknown, the values are
+                // copied from a Situo capture.
                 auto send_private_write = [&](uint8_t m0, uint8_t m1) {
                     auto *pw = new iohcPacket;
                     forge_packet(pw);
@@ -337,14 +327,14 @@ namespace IOHC {
                 pair->buffer_length = pair->payload.packet.header.CtrlByte1.asStruct.MsgLen + 1;
                 packets2send.push_back(pair);
 
-                // See Finding 29's comment above (other send sites in this
-                // file) for why this explicit retune is required.
+                // Explicit retune before the send, as at the other send
+                // sites in this file (the receiver may be parked on CH1/CH3).
                 radio_->retune(CHANNEL2);
                 radio_->send(packets2send);
 
                 paired_ = true;
                 prefs_.putBool("paired", paired_);
-                ESP_LOGI(TAG, "Add sent to %02X%02X%02X (full ceremony: Add + private-write + Pair, experimental)",
+                ESP_LOGI(TAG, "Add sent to %02X%02X%02X (full ceremony: Add + private-write + Pair)",
                          node_[0], node_[1], node_[2]);
                 break;
             }
@@ -466,8 +456,8 @@ namespace IOHC {
                     packets2send.push_back(companion);
                 }
 
-                // See Finding 29's comment above (other send sites in this
-                // file) for why this explicit retune is required.
+                // Explicit retune before the send, as at the other send
+                // sites in this file (the receiver may be parked on CH1/CH3).
                 radio_->retune(CHANNEL2);
                 radio_->send(packets2send);
 
@@ -518,21 +508,17 @@ namespace IOHC {
                     break;
                 }
 
-                // Extended pattern: confirmed byte-for-byte against two
-                // independent real Situo captures (a tilt-capable blind,
-                // and a plain shutter on this install) - identical frame
-                // shapes both times bar the expected sequence/HMAC change.
-                // _p0x00_16/_p0x20_16 (iohcPacket.h) already existed in
-                // this codebase, unused, and every byte matched their
-                // existing field names exactly once mapped - no new
-                // structs needed.
+                // Extended pattern: matches two Situo captures byte for
+                // byte (a tilt-capable blind and a plain shutter; only the
+                // sequence and HMAC differ). Frame layout: _p0x00_16 and
+                // _p0x20_16 (iohcPacket.h).
                 auto *packet = new iohcPacket;
                 forge_packet(packet);
-                // Pootch's original real quick-press capture (GitHub issue
-                // #1, 2026-08-08) shows the trigger sent 4 times total (1 +
-                // 3 retries), not forge_packet()'s default 5 (1 + 4) -
-                // packets2send[0]'s own repeat/repeatTime governs the
-                // ENTIRE batch's cadence, same as SetMy above.
+                // The quick-press capture in GitHub issue #1 shows the
+                // trigger sent 4 times (1 + 3 retries), not forge_packet()'s
+                // default 5 (1 + 4). packets2send[0]'s own
+                // repeat/repeatTime governs the ENTIRE batch's cadence, same
+                // as SetMy above.
                 packet->repeat = 3;
                 packet->payload.packet.header.cmd = 0x00;
                 packet->payload.packet.header.CtrlByte1.asStruct.MsgLen += sizeof(_p0x00_16);
@@ -617,40 +603,20 @@ namespace IOHC {
                 // full picture (naming, Somfy's own terminology, why no
                 // position is transmitted, and the dual-pattern rationale).
                 if (!my_pattern_extended_) {
-                    // Simple pattern: confirmed byte-for-byte against a
-                    // real Situo capture (Office Shutter, remote 75B4CB,
-                    // 2026-08-14 - passively overheard via this bridge's
-                    // own upstream decoder while physically reprogramming
-                    // My on the real remote), and confirmed end-to-end on
-                    // real hardware the same day (reprogram, then
-                    // re-recall of the newly stored position, both
-                    // correct). Two earlier attempts here
-                    // both guessed wrong: 20 independently-forged frames,
-                    // then a single frame retransmitted unchanged via
-                    // repeat/repeatTime - both assumed an RTS-style "hold =
-                    // identical frame repeated at the RF layer" and both
-                    // left Set My indistinguishable from an ordinary My
-                    // press. A third attempt correctly identified the real
-                    // mechanism (a companion CMD 0x20 burst carrying an
-                    // incrementing step counter, 0x02 through 0x16, between
-                    // a start marker and a release - see the extended
-                    // pattern's own Vent/SetMy cases above, whose
-                    // send_p0x20_16 lambda this reuses unchanged) but paired
-                    // it with the wrong trigger (main=0xd8, this pattern's
-                    // own Vent/My value) - real hardware showed that
-                    // combination reprograms nothing and actively clears
-                    // the motor's existing stored My position instead. The
-                    // real capture shows the trigger for a held press is
-                    // main=0xd2 - the SAME value as Stop - not 0xd8; a
-                    // quick My press in the same capture uses main=0xd2
-                    // too, with an empty companion burst (start
-                    // immediately followed by release, no steps), matching
-                    // Somfy's own documented Stop-button-doubles-as-My
-                    // behavior when pressed while idle. Vent/My above is
-                    // deliberately left on main=0xd8 - independently
-                    // confirmed working on real hardware already, and nothing
-                    // here contradicts it still being a valid way to trigger
-                    // a recall.
+                    // Simple pattern: matches a Situo capture of My being
+                    // reprogrammed on a plain shutter byte for byte. A held
+                    // press is a companion CMD 0x20 burst with a step
+                    // counter (0x02 through 0x16) between a start marker and
+                    // a release (send_p0x20_16, shared with the extended
+                    // pattern), triggered with main=0xd2, the Stop value. A
+                    // quick My press in the same capture also uses 0xd2,
+                    // with an empty burst (start, then release), as Somfy's
+                    // Stop button doubles as My while idle. Do not use
+                    // main=0xd8 (Vent/My's value) as the trigger here: with
+                    // this burst it clears the motor's stored My position.
+                    // Repeating the same frame (an RTS-style hold) does not
+                    // reprogram anything either. Vent/My itself stays on
+                    // main=0xd8, which recalls My correctly.
                     auto *packet = new iohcPacket;
                     forge_packet(packet);
                     // Real capture shows each frame sent 4 times total (1 +
@@ -663,11 +629,6 @@ namespace IOHC {
                     // frames.
                     packet->repeat = 3;
                     packet->repeatTime = 55; // ~220ms/step (4 sends * 55ms), matching the real capture's average
-                    // Confirmed end-to-end on real hardware after this fix
-                    // (2026-08-14, Office Shutter and Bedroom Middle
-                    // Shutter): reprogram, then correct re-recall of the
-                    // newly stored position, matching the physical Situo's
-                    // own stored value on both.
                     packet->payload.packet.header.cmd = 0x00;
                     packet->payload.packet.header.CtrlByte1.asStruct.MsgLen += sizeof(_p0x00_14);
 
@@ -747,16 +708,11 @@ namespace IOHC {
                 // same as Vent.
                 auto *packet = new iohcPacket;
                 forge_packet(packet);
-                // Pootch's original real capture (GitHub issue #1,
-                // 2026-08-09) shows the trigger and start-marker frames
-                // each sent 4 times total (1 + 3 retries), same as the
-                // simple pattern's own real captures - but the stepping
-                // frames (0x02-0x16) and release are sent only 2 times
-                // total (1 + 1 retry) each, NOT 4. Verified directly
-                // against the raw capture, not assumed from the simple
-                // pattern's own numbers - the two patterns come from two
-                // different real remotes and are not guaranteed to share
-                // identical retry counts, and here they don't. See
+                // The capture in GitHub issue #1 shows the trigger and
+                // start-marker frames sent 4 times each (1 + 3 retries), but
+                // the stepping frames (0x02-0x16) and the release only 2
+                // times each (1 + 1 retry). The simple pattern's capture
+                // came from another remote and differs here. See
                 // send_p0x20_16's own repeat_count parameter below for the
                 // stepping/release side of this. packets2send[0]'s own
                 // repeat/repeatTime governs the ENTIRE batch's cadence

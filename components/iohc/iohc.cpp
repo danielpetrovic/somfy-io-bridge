@@ -82,14 +82,15 @@ void IOHCComponent::maybe_hop_() {
   auto state = IOHC::iohcRadio::radioState;
 
   // While a pairing attempt or scan waits, say how the listening goes: hops,
-  // preambles seen, stuck preambles cleared. One line per 2 s.
+  // preambles seen, receiver restarts (the end of a preamble or reception
+  // hold). One line per 2 s.
   if (bonding_hop_wanted_) {
     if (now_ms - hop_stats_ms_ >= 2000) {
-      ESP_LOGI(TAG, "Bonding RX: %lu hops, %lu preambles, %lu stuck preambles cleared in the last %lu ms",
-               (unsigned long) hop_count_, (unsigned long) preamble_count_, (unsigned long) stale_recoveries_,
+      ESP_LOGI(TAG, "Bonding RX: %lu hops, %lu preambles, %lu receiver restarts in the last %lu ms",
+               (unsigned long) hop_count_, (unsigned long) preamble_count_, (unsigned long) rx_restarts_,
                (unsigned long) (now_ms - hop_stats_ms_));
       hop_stats_ms_ = now_ms;
-      hop_count_ = preamble_count_ = stale_recoveries_ = 0;
+      hop_count_ = preamble_count_ = rx_restarts_ = 0;
     }
   }
 
@@ -107,6 +108,16 @@ void IOHCComponent::maybe_hop_() {
     return;
   }
 
+  // The interrupt pins report only a sync word (DIO2) and a complete frame
+  // (DIO0), so the preamble and sync flags are read from the chip, as in that
+  // component's reception_in_progress() and is_preamble_detected(). Both stay
+  // set until the frame has been read from the FIFO or the receiver restarts;
+  // a retune restarts it (iohcRadio::retune()).
+  const uint8_t irq_flags1 = Radio::readByte(REG_IRQFLAGS1);
+  const bool sync_seen = (irq_flags1 & RF_IRQFLAGS1_SYNCADDRESSMATCH) != 0 ||
+                         state == IOHC::iohcRadio::RadioState::SYNC;
+  const bool preamble_seen = (irq_flags1 & RF_IRQFLAGS1_PREAMBLEDETECT) != 0;
+
   // A held plan (an exchange's listen on its request channel, a status
   // update's authentication, a pairing step that holds a channel) leaves the
   // receiver alone for its whole window, like that component's holding listen
@@ -119,17 +130,19 @@ void IOHCComponent::maybe_hop_() {
     return;
   }
 
-  // A frame whose sync word arrived holds the channel, bounded by
-  // RX_HOP_HOLDOFF_US so a sync with no frame behind it cannot wedge the hop
-  // (reception_in_progress()).
-  if (state == IOHC::iohcRadio::RadioState::PAYLOAD) {
+  // A frame whose sync word arrived, or that is complete and waiting to be
+  // read, holds the channel: no preamble hold, no restart, no hop. Bounded by
+  // RX_HOP_HOLDOFF_US so a sync with no frame behind it (a frame with a bad
+  // CRC leaves the SYNC state behind) cannot wedge the hop; then the receiver
+  // is restarted once (reception_in_progress()).
+  if (sync_seen || state == IOHC::iohcRadio::RadioState::PAYLOAD) {
     preamble_hold_active_ = false;
     awaiting_redetect_ = false;
     if (sync_since_us_ == 0) {
       sync_since_us_ = now;
     } else if (now - sync_since_us_ >= RX_HOP_HOLDOFF_US) {
       IOHC::iohcRadio::getInstance()->recover_rx();
-      stale_recoveries_++;
+      rx_restarts_++;
       sync_since_us_ = 0;
     }
     return;
@@ -141,7 +154,6 @@ void IOHCComponent::maybe_hop_() {
   // IDLE_PREAMBLE_HOLD_MS slices, renewed on the same channel (receiver
   // restarted, IDLE_RENEW_REDETECT_MS to see the preamble again) up to
   // IDLE_PREAMBLE_HOLD_CHAIN_MS (laberning's PreambleHold::hold_renewing()).
-  const bool preamble_seen = state == IOHC::iohcRadio::RadioState::PREAMBLE;
   if (preamble_seen && !preamble_counted_) {
     preamble_counted_ = true;
     preamble_count_++;
@@ -158,7 +170,7 @@ void IOHCComponent::maybe_hop_() {
       // The receiver is restarted on the held channel either way: a retune
       // leaves the PreambleDetect flag latched.
       IOHC::iohcRadio::getInstance()->recover_rx();
-      stale_recoveries_++;
+      rx_restarts_++;
       if (now_ms - preamble_chain_start_ms_ < chain_ms) {
         awaiting_redetect_ = true;
         redetect_since_ms_ = now_ms;
@@ -243,7 +255,7 @@ bool IOHCComponent::wait_for_frame(IOHC::iohcPacket &out, uint32_t timeout_ms) {
 void IOHCComponent::defer_frame(const IOHC::iohcPacket &packet, bool controller_done) {
   if (deferred_.size() >= MAX_DEFERRED_FRAMES) {
     deferred_.pop_front();
-    rx_dropped_.fetch_add(1, std::memory_order_relaxed);
+    deferred_dropped_++;
   }
   deferred_.push_back(DeferredFrame{packet, controller_done});
 }
@@ -268,6 +280,14 @@ void IOHCComponent::drain_received_frames_() {
     ESP_LOGW(TAG, "Receive queue full: %lu frames dropped since boot", static_cast<unsigned long>(dropped));
     rx_dropped_reported_ = dropped;
   }
+  // Every held-back frame has already been seen by the 2W controller, so a
+  // dropped one only misses the covers' RSSI and overheard status updates.
+  if (deferred_dropped_ != deferred_dropped_reported_) {
+    ESP_LOGW(TAG, "More than %u frames heard during a 2W wait: %lu not passed on to the covers since boot "
+                  "(the 2W controller had handled them)",
+             static_cast<unsigned>(MAX_DEFERRED_FRAMES), static_cast<unsigned long>(deferred_dropped_));
+    deferred_dropped_reported_ = deferred_dropped_;
+  }
 }
 
 void IOHCComponent::process_frame_(IOHC::iohcPacket *packet, bool controller_done) {
@@ -276,10 +296,9 @@ void IOHCComponent::process_frame_(IOHC::iohcPacket *packet, bool controller_don
   ESP_LOGD(TAG, "Frame #%lu received, length=%u, rssi=%.1f dBm", this->packets_received_, packet->buffer_length,
            packet->rssi);
 
-  // This bridge's own 2W bonding (Phase 3) - only ever consumes a frame
-  // while a bonding attempt is armed AND the frame's source matches that
-  // attempt's specific target motor (see IOHCController2W::handle_frame()),
-  // so this is a cheap no-op in the common case.
+  // The 2W controller takes a status update addressed to this bridge, and
+  // during a pairing job the replies that job waits for (see
+  // IOHCController2W::handle_frame()); anything else passes through.
   if (!controller_done)
     controller2w_.handle_frame(packet);
 
@@ -358,7 +377,7 @@ bool IOHCComponent::status_feedback_available() const {
 
 void IOHCComponent::dump_config() {
   ESP_LOGCONFIG(TAG, "IOHC (Somfy IO / io-homecontrol) radio:");
-  ESP_LOGCONFIG(TAG, "  Phase 0/1: vendored radio stack, single fixed channel (868.95MHz), RX only");
+  ESP_LOGCONFIG(TAG, "  SX1276, listening on 868.25, 868.95 and 869.85 MHz; One-Way and Two-Way");
 }
 
 }  // namespace iohc

@@ -59,28 +59,31 @@ namespace IOHC {
                 IDLE,        ///< Default state: nothing happening
                 RX,          ///< Receiving mode
                 TX,          ///< Transmitting mode
-                PREAMBLE,    ///< Preamble detected
+                SYNC,        ///< Sync word received (DIO2), frame arriving
                 PAYLOAD,     ///< Payload available
                 LOCKED,      ///< Frequency locked
                 ERROR        ///< Error or unknown state
             };
             void start(uint8_t num_freqs, uint32_t *scan_freqs, uint32_t scanTimeUs, IohcPacketDelegate rxCallback, IohcPacketDelegate txCallback);
-            // Manually retune the carrier to a specific frequency, bypassing
-            // the num_freqs/currentFreqIdx auto-hop machinery entirely (that
-            // machinery stays disabled - num_freqs stays 1 - to avoid
-            // regressing ordinary CHANNEL2-only reception; see
-            // IOHC::IOHCController2W's 2W DISCOVER hopping for the one
-            // caller of this). Also updates scan_freqs[currentFreqIdx] so
-            // received packets keep getting tagged with the frequency they
-            // actually arrived on (iohcRadio::receive() reads that array to
-            // set iohcPacket::frequency).
+            // Retune the carrier to a specific frequency, bypassing the
+            // num_freqs/currentFreqIdx auto-hop machinery (that stays
+            // disabled, num_freqs stays 1; the channel hop is
+            // IOHCComponent::maybe_hop_(), and every send retunes first). In
+            // RX it restarts the receiver on the new channel. Also updates
+            // scan_freqs[currentFreqIdx] so received packets keep getting
+            // tagged with the frequency they actually arrived on
+            // (iohcRadio::receive() reads that array to set
+            // iohcPacket::frequency).
             void retune(uint32_t freq_hz);
-            // Takes a receiver out of a stuck PREAMBLE state: a retune while
-            // receiving leaves the chip's PreambleDetect flag latched, and
-            // the DIO4 interrupt is rising-edge only, so nothing ever ends
-            // that state by itself and the cooperative hop (which refuses to
-            // move during PREAMBLE) freezes on one channel. Cycles standby ->
-            // RX once and clears the flags. No-op while transmitting.
+            // The frequency the radio is tuned to (the last retune()).
+            uint32_t tuned_freq() const {
+                return (scan_freqs != nullptr && currentFreqIdx < num_freqs) ? scan_freqs[currentFreqIdx] : 0;
+            }
+            // Restarts the receiver on its channel: standby -> RX once, which
+            // clears a latched PreambleDetect or SyncAddressMatch flag and ends
+            // a SYNC state whose frame never completed (the DIO2 interrupt is
+            // rising-edge only, so nothing else ends it). No-op while
+            // transmitting.
             void recover_rx();
             void send(iohcPacket *packet);
             void send(std::vector<iohcPacket*>&iohcTx);
@@ -89,10 +92,11 @@ namespace IOHC {
             volatile static RadioState radioState;
             static void tickerCounter(iohcRadio *radio);
             static volatile bool txComplete;
-            // Reception counters, counted in the interrupt since boot: preambles
-            // detected, and complete frames (the chip signals one only when its
-            // CRC is right; a frame with a bad CRC leaves only its preamble).
-            static volatile uint32_t preambles_detected;
+            // Reception counters, counted in the interrupt since boot: sync
+            // words received, and complete frames (the chip signals one only
+            // when its CRC is right; a frame with a bad CRC leaves only its
+            // sync word).
+            static volatile uint32_t syncs_detected;
             static volatile uint32_t frames_completed;
             //static void setPreambleLength(uint16_t preambleLen);
 
@@ -117,23 +121,16 @@ namespace IOHC {
             void queueSend(std::vector<iohcPacket*> &iohcTx);
 
             static uint32_t last_send_started_us_;
-            // Real-world incident (2026-07-13): an automation opened ~13
-            // covers at once with no inter-command delay. This bridge's own
-            // TX queue drained them back-to-back as fast as the radio could
-            // physically send, with zero gap between different motors'
-            // commands - the resulting RF burst put multiple motors into an
-            // error state that even TaHoma's own (unrelated) controller
-            // could no longer command, until the board was rebooted. This
-            // constant is a bridge-side backstop so that no automation
-            // mistake can reproduce this - independent of any pacing at the
-            // automation layer.
+            // Minimum gap between two sends, whatever the automation layer
+            // does: when many covers are commanded at once, the queue never
+            // sends their frames back to back with no gap between motors.
             static constexpr uint32_t MIN_INTER_SEND_US = 500000;  // 500ms
 
-            // Real-world incident (GitHub issue #5): onTxTicker() only ever
-            // returned to RX via the TXDONE success path - if the DIO0 ISR
-            // missed the edge and the REG_IRQFLAGS2 poll fallback also
-            // missed it, the ticker just kept re-firing and returning early
-            // forever, leaving the PA keyed as TRANSMITTER indefinitely
+            // GitHub issue #5: onTxTicker() only ever returned to RX via
+            // the TXDONE success path - if the DIO0 ISR missed the edge and
+            // the REG_IRQFLAGS2 poll fallback also missed it, the ticker
+            // just kept re-firing and returning early forever, leaving the
+            // PA keyed as TRANSMITTER indefinitely
             // (jamming reception for every io device in range, including
             // the physical Situo remotes, with no self-healing since WiFi/
             // API/logging all keep running normally). This is a wall-clock
@@ -161,6 +158,14 @@ namespace IOHC {
             uint32_t *scan_freqs{};
             uint32_t scanTimeUs{};
             uint8_t currentFreqIdx = 0;
+            // RegRssiValue is live: once a frame has been received it reads the
+            // noise floor again. So the level is taken when the frame's sync
+            // word arrives (the receiver in SYNC, see tickerCounter()), as in
+            // laberning/home_io_control's RadioSX1276 (latch_rssi_at_sync_()),
+            // and kept for that frame; a frame whose sync word was not seen
+            // gets no level (NAN).
+            volatile bool rssi_latched_ = false;
+            volatile uint8_t rssi_raw_ = 0;
 
         #if defined(ESP8266)
             Timers::TickerUs Sender;
@@ -174,7 +179,7 @@ namespace IOHC {
             std::vector<iohcPacket*> packets2send{};
             std::queue<std::vector<iohcPacket*>> sendQueue{};
         protected:
-            static void i_preamble();
+            static void i_sync();
             static void i_payload();
 
         #if defined(CC1101)

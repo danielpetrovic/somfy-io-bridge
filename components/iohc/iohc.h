@@ -7,10 +7,10 @@
 // a component's own top-level directory, not subdirectories (confirmed in
 // esphome/loader.py's Component.resources - "does not look through
 // subdirectories"), so a vendor/ subfolder silently doesn't get copied into
-// the build at all. This component owns none of the radio logic itself - it
-// just starts IOHC::iohcRadio on ESPHome's setup() and logs whatever comes
-// in. Phase 0/1 scope: prove real reception, single fixed channel, no
-// TX/pairing.
+// the build at all. The radio logic itself lives in those files; this
+// component starts IOHC::iohcRadio in ESPHome's setup(), logs whatever comes
+// in, routes received frames to the covers and the 2W controller, and runs
+// the receiver's channel hop.
 
 #include "esphome/core/component.h"
 #include "esphome/core/helpers.h"
@@ -49,17 +49,15 @@ class IOHCComponent : public Component {
   void defer_frame(const IOHC::iohcPacket &packet, bool controller_done);
 
   // Passive 2W status: every cover registers itself in setup() so that a
-  // motor's status answer (cmd 0x04), overheard while another controller such
-  // as TaHoma polls it, can be matched to a cover by its "Commander" field
+  // motor's status answer (cmd 0x04), overheard while another controller
+  // polls it, can be matched to a cover by its "Commander" field
   // (our own remote address) or by the motor address.
   void register_status_cover(IOHCCover *cover) { this->status_covers_.push_back(cover); }
   const std::vector<IOHCCover *> &covers() const { return this->status_covers_; }
 
-  // This bridge's own 2W bonding/control (Phase 3) - one shared instance for
-  // the whole bridge, see iohc_controller2w.h. Distinct from the passive
-  // decode above (which just reads another already-bonded controller's
-  // traffic) - this is the bridge actively bonding with and commanding a
-  // motor itself.
+  // This bridge's own 2W pairing and control, one shared instance for the
+  // whole bridge (see iohc_controller2w.h). Distinct from the passive decode
+  // above, which only reads another controller's traffic.
   IOHC::IOHCController2W &controller2w() { return controller2w_; }
 
   // Optional, YAML-provided 2W controller identity (see iohc/__init__.py's
@@ -102,10 +100,14 @@ class IOHCComponent : public Component {
   // One-Way and IOHCCover::on_2w_command_failed() for Two-Way). For One-Way the
   // confirmation of a command is a motor's overheard status answer.
   void set_confirm_resend_wanted(bool wanted) { confirm_resend_wanted_ = wanted; }
+  // Transmit power in dBm (2 to 20, default 17), from the TX Power Boost
+  // switch (17 or 20). Applied before the next transmission.
+  void set_tx_power(float dbm) { Radio::setTxPower(static_cast<int8_t>(dbm)); }
   bool confirm_resend_wanted() const { return confirm_resend_wanted_; }
   // True when a motor status answer was heard within the last 6 hours: some
-  // controller (TaHoma) polls the motors, so a command that stays
-  // unconfirmed means something. Without that, nothing is resent.
+  // controller (another hub, such as a TaHoma) polls the motors, so a
+  // command that stays unconfirmed means something. Without that, nothing is
+  // resent.
   bool status_feedback_available() const;
 
  protected:
@@ -117,6 +119,9 @@ class IOHCComponent : public Component {
   };
   static constexpr size_t MAX_DEFERRED_FRAMES = 32;
   std::deque<DeferredFrame> deferred_;
+  // Held-back frames dropped because the list was full (main loop only).
+  uint32_t deferred_dropped_{0};
+  uint32_t deferred_dropped_reported_{0};
   // Frames received on the CallbackTask, waiting for the main loop.
   static constexpr UBaseType_t RX_QUEUE_DEPTH = 16;
   QueueHandle_t rx_queue_{nullptr};
@@ -136,13 +141,13 @@ class IOHCComponent : public Component {
   uint32_t redetect_since_ms_{0};
   uint32_t sync_since_us_{0};
   // ESPHome calls loop() about every 16 ms unless a component asks for a fast
-  // loop, which would make the "900 us" hop several times slower. Requested
-  // only while a bonding attempt wants the hop.
+  // loop, which would make the 2.7 ms idle hop several times slower.
+  // Requested from setup() on, for as long as the bridge runs.
   HighFrequencyLoopRequester high_freq_loop_;
   // Counters for the once-per-2-s bonding line (see maybe_hop_()).
   uint32_t hop_count_{0};
   uint32_t preamble_count_{0};
-  uint32_t stale_recoveries_{0};
+  uint32_t rx_restarts_{0};
   uint32_t hop_stats_ms_{0};
   bool preamble_counted_{false};
   uint32_t last_hop_us_{0};

@@ -167,27 +167,27 @@ void setPreambleLength(uint16_t preambleLen) {
         // DIO0: PayloadReady|PacketSent    DIO1: FIFO empty    DIO2: Sync   | DIO3: TxReady
         // Mapping of pins DIO4 and DIO5
         // DIO4: PreambleDetect  DIO5: Data
+        // DIO4 is not wired on this board: the hop reads PreambleDetect from
+        // RegIrqFlags1 instead (IOHCComponent::maybe_hop_()).
         // DIO Mapping Data Packet Table 30 Page 69
         writeByte(
             REG_DIOMAPPING1,
             RF_DIOMAPPING1_DIO0_00 | RF_DIOMAPPING1_DIO1_01 | RF_DIOMAPPING1_DIO2_11 | RF_DIOMAPPING1_DIO3_01); // Org
         //        writeByte(REG_DIOMAPPING1, RF_DIOMAPPING1_DIO0_00 | RF_DIOMAPPING1_DIO1_01 | RF_DIOMAPPING1_DIO2_10 | RF_DIOMAPPING1_DIO3_01); // timeout on DIO2 for test
         writeByte(REG_DIOMAPPING2, RF_DIOMAPPING2_MAP_PREAMBLEDETECT | RF_DIOMAPPING2_DIO4_11 | RF_DIOMAPPING2_DIO5_10);
-        // Preamble on DIO4
 
-        // Enable Fast Hoping (frequency change) // Not needed all the time
-        // Not using that, as it miss a lot of frames
-        if (MAX_FREQS != 1)
-            writeByte(REG_PLLHOP, readByte(REG_PLLHOP) | RF_PLLHOP_FASTHOP_ON);
+        // Fast hop: a new frequency takes effect as soon as RegFrfLsb is
+        // written. Without it the chip only takes over a new frequency when it
+        // enters FSRx/FSTx, so a retune while receiving (the channel hop, see
+        // IOHCComponent::maybe_hop_()) would leave the receiver on the old
+        // channel. Always on, as in laberning/home_io_control.
+        writeByte(REG_PLLHOP, readByte(REG_PLLHOP) | RF_PLLHOP_FASTHOP_ON);
 
         // ---------------- TX Register init section ----------------
-        // PA boost maximum power
-        // writeByte(REG_PACONFIG, RF_PACONFIG_PASELECT_MASK | RF_PACONFIG_PASELECT_PABOOST);
-        // writeByte(REG_OCP, RF_OCP_TRIM_240_MA); // 0x37); //200mA
-        // writeByte(REG_PADAC, 0x87); // turn 20dBm mode on
+        // (The PA power is set at the end of this function.)
 
-        // PA Ramp: No Shaping, Ramp up/down 15us
-        writeByte(REG_PARAMP, RF_PARAMP_MODULATIONSHAPING_00 | RF_PARAMP_0012_US); //_0015_US); //_0031_US); //
+        // Gaussian shaping BT = 1.0, PA ramp 15 us (laberning/home_io_control)
+        writeByte(REG_PARAMP, RF_PARAMP_MODULATIONSHAPING_01 | RF_PARAMP_0015_US);
         // Setting Preamble Length
         writeByte(REG_PREAMBLEMSB, PREAMBLE_MSB);
         writeByte(REG_PREAMBLELSB, PREAMBLE_LSB);
@@ -201,9 +201,12 @@ void setPreambleLength(uint16_t preambleLen) {
         // RSSI precision +-2dBm
         writeByte(REG_RSSICONFIG, RF_RSSICONFIG_SMOOTHING_8); // 8->0.512 ms // _128); // _32); //_256); //
         // Activates Timeout interrupt on Preamble
-        writeByte(REG_RXCONFIG, RF_RXCONFIG_AFCAUTO_ON | RF_RXCONFIG_AGCAUTO_ON | RF_RXCONFIG_RXTRIGER_PREAMBLEDETECT | RF_RXCONFIG_RESTARTRXONCOLLISION_ON);
-        // 250KHz BW with AFC
-        writeByte(REG_AFCBW, RF_AFCBW_MANTAFC_16 | RF_AFCBW_EXPAFC_1);
+        writeByte(REG_RXCONFIG, RX_CONFIG_VALUE);
+        // RX and AFC bandwidth 41.7 kHz, laberning/home_io_control's default
+        // for this chip: tighter than the Carson bandwidth for 38.4 kbps and
+        // 19.2 kHz deviation (about 77 kHz), for sensitivity.
+        writeByte(REG_RXBW, RF_RXBW_MANT_24 | RF_RXBW_EXP_3);
+        writeByte(REG_AFCBW, RF_AFCBW_MANTAFC_24 | RF_AFCBW_EXPAFC_3);
 
         writeByte(REG_AFCFEI, 0x01);
         // if AGC_AUTO_ON, RF_LNA_GAIN_XX do nothing
@@ -214,10 +217,35 @@ void setPreambleLength(uint16_t preambleLen) {
             REG_PREAMBLEDETECT,
             RF_PREAMBLEDETECT_DETECTOR_ON | RF_PREAMBLEDETECT_DETECTORSIZE_2 | RF_PREAMBLEDETECT_DETECTORTOL_10);
 
-        // PA boost maximum power
-        writeByte(REG_PACONFIG, RF_PACONFIG_PASELECT_MASK | RF_PACONFIG_PASELECT_PABOOST);
-        writeByte(REG_OCP, RF_OCP_ON | RF_OCP_TRIM_240_MA); // 0x37); //200mA //0x3B 240mA
-        writeByte(REG_PADAC, 0x87); //  RF_PADAC_20DBM_MASK | RF_PADAC_20DBM_ON); // turn 20dBm mode on
+        // PA_BOOST at the configured power (default 17 dBm, laberning/
+        // home_io_control's default tx_power for this chip), see setTxPower().
+        writeByte(REG_OCP, RF_OCP_ON | RF_OCP_TRIM_240_MA); // 240 mA
+        applyTxPower(true);
+    }
+
+    static volatile int8_t tx_power_dbm = 17;
+    static volatile bool tx_power_pending = false;
+
+    void setTxPower(int8_t dbm) {
+        if (dbm < 2) dbm = 2;
+        if (dbm > 20) dbm = 20;
+        tx_power_dbm = dbm;
+        tx_power_pending = true;
+    }
+
+    void IRAM_ATTR applyTxPower(bool force) {
+        if (!force && !tx_power_pending) return;
+        tx_power_pending = false;
+        const int8_t dbm = tx_power_dbm;
+        if (dbm <= 17) {
+            // Pout = 2 + OutputPower dBm, the +20 dBm mode off.
+            writeByte(REG_PACONFIG, RF_PACONFIG_PASELECT_PABOOST | static_cast<uint8_t>(dbm - 2));
+            writeByte(REG_PADAC, (readByte(REG_PADAC) & RF_PADAC_20DBM_MASK) | RF_PADAC_20DBM_OFF);
+        } else {
+            // +20 dBm mode: Pout = 5 + OutputPower dBm.
+            writeByte(REG_PACONFIG, RF_PACONFIG_PASELECT_PABOOST | static_cast<uint8_t>(dbm - 5));
+            writeByte(REG_PADAC, (readByte(REG_PADAC) & RF_PADAC_20DBM_MASK) | RF_PADAC_20DBM_ON);
+        }
     }
 
 /**

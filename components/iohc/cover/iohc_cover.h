@@ -16,24 +16,20 @@ namespace iohc {
 
 class IOHCCover : public cover::Cover, public Component {
  public:
-  // POSITION (default): sends real percentage targets to the motor over 1W,
-  //   which reliably lands exactly where commanded. The displayed position
+  // POSITION ("One-Way", the default): sends percentage targets to the
+  //   motor over 1W, which lands where commanded. The displayed position
   //   between send and arrival is a local BlindPosition travel-time
-  //   estimate - purely cosmetic (animates "still moving" in HA), clamped to
-  //   land exactly on the commanded target regardless of timing drift.
-  // TWO_WAY: real motor-reported position via the 2W challenge/response
-  //   layer - not implemented yet, selecting it just logs a warning and
-  //   ignores commands.
+  //   estimate (animates "still moving" in HA), clamped to land on the
+  //   commanded target.
+  // TWO_WAY ("Two-Way"): commands over 2W under this bridge's system key,
+  //   confirmed by the motor, with the motor's real reported position. Needs
+  //   the motor paired with Program (2W).
   //
-  // MY (retired 2026-11-27, kept only as a migration target below): the RTS
-  // bridge's own default model - 3 discrete states (0.0 closed / 0.5
-  // MY-or-stopped / 1.0 open), no time tracking. Removed from the select's
-  // options (select/__init__.py) as unused on this bridge's own install, and
-  // no other known install was ever confirmed using it either. Numeric
-  // value kept so a cover whose persisted "mode" byte is still 1 can be
-  // recognized and migrated to Position rather than silently reinterpreted
-  // as something else - see setup()'s load of this value. Never construct
-  // this value outside that one migration check.
+  // MY: a retired mode (3 discrete states: closed / My-or-stopped / open, no
+  // time tracking). Its numeric value is kept only so a cover whose
+  // persisted "mode" byte is still 1 is migrated to POSITION instead of
+  // being read as something else (see setup()). Never construct this value
+  // outside that migration check.
   enum class Mode : uint8_t { POSITION = 0, MY = 1, TWO_WAY = 2 };
 
   void setup() override;
@@ -132,15 +128,14 @@ class IOHCCover : public cover::Cover, public Component {
   bool low_power_2w() const { return low_power_2w_; }
   void set_status_refresh_interval_ms(uint32_t ms) { status_refresh_interval_ms_ = ms; }
 
-  // Real motor address (6 hex chars) - as assigned by Somfy, NOT this
-  // bridge's own 1W virtual remote identity (node/key above, which is a
-  // separate, locally-generated address). Required for the Program (2W)/Get
-  // Name (2W) buttons and Two-Way mode - see README for how to look this up
-  // (Overkiz's own unique_id, if you have TaHoma/Connexoon).
+  // The motor's own io address (6 hex chars), NOT this bridge's 1W virtual
+  // remote identity (node/key above, a separate, locally-generated
+  // address). Required for pairing by address with Program (2W) and for
+  // Two-Way mode - see README for how to find it.
   void set_motor_address(const std::string &motor_address_hex);
   // A Two-Way report from IOHCController2W: a status poll reply or a
-  // status update, authenticated under this bridge's key (never a passive
-  // source, Finding 10). Closures are motor space (0 open, 100 closed);
+  // status update, authenticated under this bridge's key (never a passively
+  // overheard frame). Closures are motor space (0 open, 100 closed);
   // nullopt when the report holds none. `moving` is the controller's verdict
   // (classify_stopped_report()). Sets the position and the direction the way
   // laberning/home_io_control's on_device_update_() does.
@@ -153,10 +148,10 @@ class IOHCCover : public cover::Cover, public Component {
   void on_2w_command_failed(bool was_stop, bool resendable);
 
   // Passive 2W status (cmd 0x04 answer of a motor, overheard while another
-  // controller such as TaHoma polls it; see IOHCComponent::on_receive()).
-  // Nothing here can reach this cover's own position/state: a passively
-  // decoded frame has no integrity check, so it only feeds the two standalone
-  // sensors below and the log, never the entity used for control.
+  // controller polls it; see IOHCComponent::on_receive()). Nothing here can
+  // reach this cover's own position/state: a passively decoded frame has no
+  // integrity check, so it only feeds the log and One-Way Confirm And
+  // Resend's checks, never the entity used for control.
   //
   // commander_matches(): the frame's "Commander" field is this cover's own
   // virtual remote address, i.e. our bridge sent the last command the motor
@@ -247,9 +242,10 @@ class IOHCCover : public cover::Cover, public Component {
   uint8_t resends_2w_{0};
 
   // Confirm And Resend, One-Way (switch "Confirm And Resend"). A 1W command gets
-  // no reply, but the motor's status answer, overheard when TaHoma polls it
-  // about 35 s later, carries its position: closure = 100 - the open percent
-  // we sent (Open 0, Close 100, Position p -> 100 - p). After an Open, Close
+  // no reply, but the motor's status answer, overheard when a hub polls it
+  // (a TaHoma does about 35 s later), carries its position: closure = 100 -
+  // the open percent we sent (Open 0, Close 100, Position p -> 100 - p).
+  // After an Open, Close
   // or Position in Mode::POSITION the cover waits for an answer that matches;
   // without one it sends the same command again (see check_confirmation_()).
   void arm_confirmation_(IOHC::RemoteButton button, int percent, float expected_closure);

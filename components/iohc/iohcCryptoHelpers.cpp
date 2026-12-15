@@ -203,18 +203,11 @@ namespace iohcCrypto {
     }
 
 /*
-    2W bonding/control crypto (Phase 3b, corrected per Finding 20 - see the
-    header comment for the full explanation of what was wrong and how
-    github.com/laberning/home_io_control's real, independently-tested
-    implementation confirmed the fix). ESP32/mbedtls only: this project
-    targets ESP32 exclusively (LilyGO T3 LoRa32), and unlike the 1W
-    functions above (ported near-verbatim from upstream, which does support
-    ESP8266), upstream's own 2W crypto never used mbedtls on any platform -
-    it's built on a bespoke AES implementation this project deliberately
-    did not vendor (see io_2w_protocol.md / the plan file's Phase 3 section
-    for why: reusing the already-proven mbedtls path here avoids a second
-    AES implementation entirely). So there is no existing ESP8266 2W
-    precedent to mirror.
+    2W pairing and control crypto (see the header comment). ESP32/mbedtls
+    only: this project targets the ESP32 (LilyGO T3 LoRa32). Unlike the 1W
+    functions above (ported near-verbatim from upstream, which also supports
+    the ESP8266), upstream's 2W crypto uses its own AES implementation, which
+    is not vendored; the mbedtls path the 1W functions use already covers it.
 */
 #if defined(ESP32)
 /*
@@ -222,15 +215,13 @@ namespace iohcCrypto {
     CHALLENGE_REQUEST (0x3C) 6-byte challenge, during bonding's key-exchange
     phase. IV = constructInitialValue({0x31}, challenge): the data part is
     the single command byte of the KEY_INIT (0x31) that opened the exchange,
-    as in laberning/home_io_control's create_key_transfer() and
-    recover_system_key_from_transfer() (its key-extraction responder received
-    real keys from a Somfy TaHoma, a VELUX KLR 200 and a KLF 200 with it).
+    as in laberning/home_io_control's create_key_transfer().
     AES-ECB encrypted under the fixed, public transfer_key, then XORed with
     the real per-installation system_key - this is what actually transfers
     the secret (transfer_key only obfuscates it in transit; the device
     recovers system_key by performing the identical AES-ECB encryption
     itself with the transfer_key it already knows, then XORing that against
-    what we sent).
+    what it received).
 */
     void build_key_transfert_response(const uint8_t *motor_challenge, const uint8_t *system_key, uint8_t *out_response16) {
         uint8_t btransfer[16];

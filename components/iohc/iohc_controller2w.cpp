@@ -666,20 +666,20 @@ namespace IOHC {
                 break;
             case ExchangePhase::WAIT_FIRST:
                 release_try_log_();
-                ESP_LOGI(TAG, "Try %u ended: no first response for cmd 0x%02X (heard %lu preamble(s), %lu frame(s))",
+                ESP_LOGI(TAG, "Try %u ended: no first response for cmd 0x%02X (heard %lu sync word(s), %lu frame(s))",
                          exchange_.tries, exchange_.cmd,
-                         static_cast<unsigned long>(iohcRadio::preambles_detected - exchange_.try_preambles_at),
+                         static_cast<unsigned long>(iohcRadio::syncs_detected - exchange_.try_syncs_at),
                          static_cast<unsigned long>(iohcRadio::frames_completed - exchange_.try_frames_at));
                 next_try_();
                 break;
             case ExchangePhase::WAIT_FINAL:
                 release_try_log_();
-                // After our challenge answer: a preamble with no frame is a
-                // reply that did not arrive intact, no preamble is no reply.
+                // After our challenge answer: a sync word with no frame is a
+                // reply that did not arrive intact, no sync word is no reply.
                 ESP_LOGI(TAG, "Try %u: no closing reply after the challenge answer for cmd 0x%02X (heard %lu "
-                              "preamble(s), %lu frame(s) since the answer)",
+                              "sync word(s), %lu frame(s) since the answer)",
                          exchange_.tries, exchange_.cmd,
-                         static_cast<unsigned long>(iohcRadio::preambles_detected - exchange_.answer_preambles_at),
+                         static_cast<unsigned long>(iohcRadio::syncs_detected - exchange_.answer_syncs_at),
                          static_cast<unsigned long>(iohcRadio::frames_completed - exchange_.answer_frames_at));
                 try_ended_unconfirmed_();
                 break;
@@ -753,7 +753,7 @@ namespace IOHC {
         Exchange &x = exchange_;
         hold_try_log_();
         // Diagnostic: what the receiver heard during this try.
-        x.try_preambles_at = iohcRadio::preambles_detected;
+        x.try_syncs_at = iohcRadio::syncs_detected;
         x.try_frames_at = iohcRadio::frames_completed;
         x.tries++;
         x.try_preamble = preamble_for_try_(x.tries);
@@ -798,7 +798,7 @@ namespace IOHC {
         iohcPacket *reply = build_request_(x.dst, CMD_CHALLENGE_RESP, answer, sizeof(answer), false, false, true);
         const uint8_t frame_len = reply->buffer_length;
         x.saw_challenge = true;
-        x.answer_preambles_at = iohcRadio::preambles_detected;
+        x.answer_syncs_at = iohcRadio::syncs_detected;
         x.answer_frames_at = iohcRadio::frames_completed;
         x.phase = ExchangePhase::WAIT_FINAL;
         x.due_ms = esphome::millis() + 0x7FFFFFFF;
@@ -992,18 +992,35 @@ namespace IOHC {
     void IOHCController2W::send_discovery_attempt_(uint8_t attempt) {
         discovery_attempt_ = attempt;
         iohcPacket *packet = build_request_(BROADCAST_DISCOVER, CMD_DISCOVER_REQ, nullptr, 0, true, true, false);
+        // laberning's discovery_request_freq(): every attempt on CH2, or with
+        // Discovery On All Channels on, CH2, CH1 and CH3 in turn.
+        const uint32_t request_freq =
+            discovery_send_all_ ? SCAN_CHANNELS[(attempt - 1U) % 3] : static_cast<uint32_t>(CHANNEL2);
         // A discovery reply essentially never lands back on the request
-        // channel: the wait listens on the two others.
-        if (owner_ != nullptr) owner_->set_hop_plan(esphome::iohc::IOHCComponent::HopPlan::SKIP_FREQ, CHANNEL2);
+        // channel: the wait listens on the two others, or on all three with
+        // Discovery On All Channels on (laberning's
+        // ROTATE_ALL_CHANNELS, for a device whose replies might be missed).
+        if (owner_ != nullptr) {
+            if (discovery_listen_all_)
+                owner_->set_hop_plan(esphome::iohc::IOHCComponent::HopPlan::ALL);
+            else
+                owner_->set_hop_plan(esphome::iohc::IOHCComponent::HopPlan::SKIP_FREQ, request_freq);
+        }
+        if (discovery_listen_all_ || discovery_send_all_)
+            ESP_LOGI(TAG, "Discovery attempt %u: sending on %lu Hz, listening on %s", attempt,
+                     static_cast<unsigned long>(request_freq),
+                     discovery_listen_all_ ? "all channels" : "the other two channels");
+        reset_rssi_stats_();
         step_ = PairStep::DISCOVERY_WAIT;
         step_due_ms_ = esphome::millis() + 0x7FFFFFFF;
         const uint8_t frame_len = packet->buffer_length;
-        send_fixed_channel_(packet, CHANNEL2, START_PREAMBLE_BYTES);
+        send_fixed_channel_(packet, request_freq, START_PREAMBLE_BYTES);
         step_due_ms_ = esphome::millis() + tx_time_ms_(START_PREAMBLE_BYTES, frame_len) + PAIRING_DISCOVERY_WAIT_MS;
     }
 
     void IOHCController2W::on_discovery_response_(const IOHC::iohcPacket *packet, const uint8_t *data,
                                                    uint8_t data_len) {
+        log_rssi_stats_("Discovery", discovery_attempt_, PAIRING_DISCOVERY_MAX_ATTEMPTS);
         memcpy(device_, packet->payload.packet.header.source, sizeof(IOHC::address));
         device_known_ = true;
         uint8_t flags = 0;
@@ -1100,7 +1117,7 @@ namespace IOHC {
     }
 
     void IOHCController2W::key_held_() {
-        // Phase 3: optional SetConfig1, fixed `4D 20` shape. The key is held already.
+        // Last pairing step: optional SetConfig1, fixed `4D 20` shape. The key is held already.
         step_ = PairStep::EXCHANGE;
         start_exchange_(ExchangeFor::SET_CONFIG1, device_, CMD_SET_CONFIG1, SET_CONFIG1_PAYLOAD,
                         sizeof(SET_CONFIG1_PAYLOAD), true, true, count_plan_(PAIRING_SET_CONFIG1_MAX_TRIES, true), true,
@@ -1162,6 +1179,7 @@ namespace IOHC {
                 owner_->set_hop_plan(esphome::iohc::IOHCComponent::HopPlan::SKIP_FREQ, roll_call_tx_freq_);
         }
         const uint16_t preamble = low_power_pass ? LOW_POWER_WAKE_PREAMBLE_BYTES : START_PREAMBLE_BYTES;
+        reset_rssi_stats_();
         step_ = PairStep::ROLL_CALL_WAIT;
         step_due_ms_ = esphome::millis() + 0x7FFFFFFF;
         send_fixed_channel_(packet, roll_call_tx_freq_, preamble);
@@ -1170,41 +1188,77 @@ namespace IOHC {
                  low_power_pass ? "low_power" : "always_alive", static_cast<unsigned long>(roll_call_tx_freq_));
     }
 
+    // --- Signal level readings during a broadcast's reply wait ---
+
+    void IOHCController2W::reset_rssi_stats_() {
+        for (auto &st : rssi_stats_) st = RssiStats{-200, 0, 0};
+        rssi_last_reading_us_ = 0;
+    }
+
+    void IOHCController2W::take_rssi_reading_() {
+        if (step_ != PairStep::DISCOVERY_WAIT && step_ != PairStep::ROLL_CALL_WAIT) return;
+        // The bridge's own transmission is not a reply.
+        if (IOHC::iohcRadio::radioState == IOHC::iohcRadio::RadioState::TX) return;
+        const uint32_t now = esphome::micros();
+        if (rssi_last_reading_us_ != 0 && now - rssi_last_reading_us_ < 1000) return;
+        rssi_last_reading_us_ = now;
+        const uint32_t freq = radio_->tuned_freq();
+        const size_t idx = freq == CHANNEL1 ? 0 : (freq == CHANNEL2 ? 1 : (freq == CHANNEL3 ? 2 : 3));
+        if (idx > 2) return;
+        const int16_t level = static_cast<int16_t>(Radio::readRssi());
+        RssiStats &st = rssi_stats_[idx];
+        if (level > st.max_dbm) st.max_dbm = level;
+        if (level >= busy_limit_dbm_()) st.loud++;
+        st.total++;
+    }
+
+    void IOHCController2W::log_rssi_stats_(const char *what, uint8_t attempt, uint8_t attempts) {
+        static constexpr const char *NAMES[3] = {"868.25", "868.95", "869.85"};
+        char ch[3][48];
+        for (size_t i = 0; i < 3; i++) {
+            const RssiStats &st = rssi_stats_[i];
+            if (st.total == 0)
+                snprintf(ch[i], sizeof(ch[i]), "%s -", NAMES[i]);
+            else
+                snprintf(ch[i], sizeof(ch[i]), "%s %d %u/%u", NAMES[i], st.max_dbm, st.loud, st.total);
+        }
+        ESP_LOGI(TAG, "%s attempt %u/%u RSSI (max dBm, readings >= %d dBm / readings): %s | %s | %s", what, attempt,
+                 attempts, busy_limit_dbm_(), ch[0], ch[1], ch[2]);
+    }
+
     void IOHCController2W::report_roll_call_() {
+        // A summary line, then one line per device: a single line with the
+        // whole list is cut off by the logger's line length.
+        auto declared_cover = [this](const IOHC::address &src) -> const esphome::iohc::IOHCCover * {
+            if (owner_ == nullptr) return nullptr;
+            for (auto *cover : owner_->covers()) {
+                if (cover->motor_matches(src)) return cover;
+            }
+            return nullptr;
+        };
         size_t known = 0;
-        std::string lines;
+        for (const auto &r : roll_call_responders_) {
+            if (declared_cover(r.src) != nullptr) known++;
+        }
+        ESP_LOGI(TAG, "Roll-call: %u device%s detected (%u known, %u unknown)",
+                 static_cast<unsigned>(roll_call_responders_.size()), roll_call_responders_.size() == 1 ? "" : "s",
+                 static_cast<unsigned>(known), static_cast<unsigned>(roll_call_responders_.size() - known));
         for (const auto &r : roll_call_responders_) {
             char buf[7];
             addr_str(r.src, buf);
-            const esphome::iohc::IOHCCover *declared = nullptr;
-            if (owner_ != nullptr) {
-                for (auto *cover : owner_->covers()) {
-                    if (cover->motor_matches(r.src)) {
-                        declared = cover;
-                        break;
-                    }
-                }
-            }
+            const esphome::iohc::IOHCCover *declared = declared_cover(r.src);
             const char *power_save = !r.has_flags ? "unknown"
                                      : (r.flags & DISCOVERY_FLAGS_POWER_SAVE_MASK) == POWER_SAVE_LOW_POWER
                                          ? "low_power"
                                          : "always_alive";
-            char line[160];
             if (declared != nullptr) {
-                known++;
-                snprintf(line, sizeof(line), "\n  %s: %s, rssi=%.1f dBm, power_save=%s", buf,
-                         LOG_STR_ARG(declared->get_log_name()), r.rssi, power_save);
+                ESP_LOGI(TAG, "  %s: %s, rssi=%.1f dBm, power_save=%s", buf, LOG_STR_ARG(declared->get_log_name()),
+                         r.rssi, power_save);
             } else {
-                snprintf(line, sizeof(line), "\n  %s: no cover declares it (motor_address), rssi=%.1f dBm, "
-                                             "power_save=%s",
-                         buf, r.rssi, power_save);
+                ESP_LOGI(TAG, "  %s: no cover declares it (motor_address), rssi=%.1f dBm, power_save=%s", buf, r.rssi,
+                         power_save);
             }
-            lines += line;
         }
-        ESP_LOGI(TAG, "Roll-call: %u device%s detected (%u known, %u unknown)%s",
-                 static_cast<unsigned>(roll_call_responders_.size()), roll_call_responders_.size() == 1 ? "" : "s",
-                 static_cast<unsigned>(known), static_cast<unsigned>(roll_call_responders_.size() - known),
-                 lines.c_str());
         finish_job_("scan complete");
     }
 
@@ -1728,6 +1782,7 @@ namespace IOHC {
         while (job_ != PairJob::NONE) {
             radio_->startQueuedSend();
             if (owner_ != nullptr) owner_->service_hop();
+            take_rssi_reading_();
             const uint32_t now = esphome::millis();
             if (step_ != PairStep::EXCHANGE && time_reached(now, step_due_ms_)) {
                 frame_log_flush();
@@ -1750,6 +1805,7 @@ namespace IOHC {
                 break;
 
             case PairStep::DISCOVERY_WAIT:
+                log_rssi_stats_("Discovery", discovery_attempt_, PAIRING_DISCOVERY_MAX_ATTEMPTS);
                 if (discovery_attempt_ < PAIRING_DISCOVERY_MAX_ATTEMPTS) {
                     ESP_LOGI(TAG, "Discovery attempt %u/%u for cmd=0x28: no response, retrying...", discovery_attempt_,
                              PAIRING_DISCOVERY_MAX_ATTEMPTS);
@@ -1786,6 +1842,7 @@ namespace IOHC {
                 break;
 
             case PairStep::ROLL_CALL_WAIT:
+                log_rssi_stats_("Roll-call", roll_call_attempt_ + 1, ROLL_CALL_ATTEMPTS);
                 roll_call_attempt_++;
                 if (roll_call_attempt_ < ROLL_CALL_ATTEMPTS)
                     send_roll_call_attempt_();

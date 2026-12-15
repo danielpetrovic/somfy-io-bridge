@@ -233,11 +233,8 @@ else _dir[0] = ' ';
         }
         // 2W fields
         else {
-            // Human-readable command name for the bonding-family commands,
-            // purely for log readability during Phase 3a's capture work -
-            // see iohcPacket.h's "2W bonding-family structs" comment block
-            // for the unverified-hypothesis caveat that applies to all of
-            // these until confirmed against a real motor.
+            // Human-readable command name for the 2W commands, for the log
+            // (see iohcPacket.h's "2W pairing structs" comment block).
             const char *cmd2w_name = nullptr;
             switch (this->payload.packet.header.cmd) {
                 case 0x28: cmd2w_name = "DISCOVER"; break;
@@ -281,19 +278,15 @@ else _dir[0] = ' ';
                 /*Private Atlantic/Sauter/Thermor*/
                 if (this->payload.packet.header.cmd == 0x20) {}
 
-                // 2W bonding-family field breakdown - struct-based only
-                // where dataLen matches the hypothesized fixed size from
-                // iohcPacket.h; otherwise the raw hex dump above is all
-                // that's printed; deliberately not a `default:` fallback,
-                // since a length mismatch is itself useful capture signal
-                // (confirms or refutes the hypothesized struct sizes).
+                // 2W field breakdown, only where dataLen matches the struct
+                // size in iohcPacket.h; otherwise the raw hex dump above is
+                // all that is printed (no `default:` fallback, so a frame
+                // with an unexpected length stays visible as raw bytes).
                 switch (this->payload.packet.header.cmd) {
                     case 0x29:
-                        // Device's real discovery response (Finding 20) - up to 9
-                        // bytes of metadata, see iohcPacket.h's _p0x29_resp comment.
-                        // Only the address (parsed from the frame header, not this
-                        // struct) is load-bearing for our bonding FSM; this is
-                        // diagnostic logging only.
+                        // A device's discovery response: up to 9 bytes of
+                        // metadata, see iohcPacket.h's _p0x29_resp comment.
+                        // Logging only; the pairing code reads the frame itself.
                         if (dataLen >= 7)
                             appendf(" Backbone %s Manuf %X Flags %X",
                                    bitrow_to_hex_string(this->payload.packet.msg.p0x29_resp.backbone, 3).c_str(),

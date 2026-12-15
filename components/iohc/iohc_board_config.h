@@ -40,11 +40,8 @@
 #define RADIO_RESET RADIO_RST_PIN
 #define RADIO_NSS RADIO_CS_PIN
 
-#define RADIO_DIO_0 RADIO_DIO0_PIN
-#define RADIO_DIO_4 RADIO_DIO2_PIN
-
-#define RADIO_PACKET_AVAIL RADIO_DIO_0   // Packet Received / CRC ok from Radio
-#define RADIO_PREAMBLE_DETECTED RADIO_DIO_4  // Preamble detected from Radio
+#define RADIO_PACKET_AVAIL RADIO_DIO0_PIN   // DIO0: PayloadReady (frame received, CRC ok) / PacketSent
+#define RADIO_SYNC_DETECTED RADIO_DIO2_PIN  // DIO2: SyncAddress (sync word received)
 
 #define SPI_CLK_FRQ 10000000
 
@@ -65,7 +62,7 @@
 // iohcRadio's own ISR-driven auto-hop (tickerCounter()/num_freqs) stays
 // permanently disabled - it's a genuine hardware interrupt and can preempt
 // mid-instruction, which would race against the retune()-then-send()
-// sequence every TX call site relies on. 3-channel RX coverage (Finding 31)
+// sequence every TX call site relies on. 3-channel RX coverage
 // instead comes from esphome::iohc::IOHCComponent::maybe_hop_(), a
 // cooperative (non-interrupt) hop checked every loop() tick - see that
 // function's own comment for why this is the safe way to do it.

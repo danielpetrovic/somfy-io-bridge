@@ -7,17 +7,13 @@ its real position). The other entities' (1W)/(2W) suffixes name the mode
 they belong to. The mode is stored as a number, so renaming these labels
 keeps every cover's saved mode. See IOHCCover::Mode in cover/iohc_cover.h.
 
-A third mode, "Open / My / Close" (RTS-bridge-style 3-state discrete
-position, no time tracking, no arbitrary percentages), was removed
-2026-11-27 as unused - no install, this one included, was ever confirmed
-running a cover in it. IOHCCover::Mode keeps its old numeric value (1) only
-so a cover whose saved mode is still that byte gets migrated to Position at
-boot (see IOHCCover::setup()) rather than silently reinterpreted.
+IOHCCover::Mode keeps the numeric value (1) of a retired third mode,
+"Open / My / Close", only so a cover whose saved mode is still that byte is
+migrated to One-Way at boot (see IOHCCover::setup()).
 
-Options list order no longer index-aligns with the Mode enum's numeric
-values (removing the middle option broke that) - IOHCModeSelect::control()
-and setup() map between the select's index and IOHCCover::Mode explicitly
-instead of casting one to the other.
+The options list does not index-align with the Mode enum's numeric values,
+so IOHCModeSelect::control() and setup() map between the select's index
+and IOHCCover::Mode explicitly instead of casting one to the other.
 """
 
 import esphome.codegen as cg

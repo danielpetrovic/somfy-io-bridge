@@ -21,8 +21,8 @@
    See LICENSES/MIT-home_io_control.txt.
  */
 
-// This bridge acting as a 2W controller (the role TaHoma plays), ported from
-// laberning/home_io_control:
+// This bridge acting as a 2W controller (the role a hub such as a TaHoma
+// plays), ported from laberning/home_io_control:
 //   - PairingEngine (pairing_engine.cpp): discover_and_pair(),
 //     pair_declared_device() and the scan_paired_devices roll-call (roll_call.cpp);
 //   - ExchangeEngine::send_and_receive() (exchange_engine.cpp): the attempt
@@ -156,6 +156,15 @@ namespace IOHC {
         // answers. Put exactly one device in pairing mode first.
         void discover_and_pair();
 
+        // laberning's pairing_discovery_listen_channels / _send_channels
+        // (`all`), both set by the Discovery On All Channels (2W) switch. Off
+        // by default: the wait skips the request channel and every attempt
+        // goes out on CH2. On is the escape hatch for a device that never
+        // answers: listen on all three channels, and send the attempts on
+        // CH2, CH1 and CH3 in turn.
+        void set_discovery_listen_all_channels(bool all) { discovery_listen_all_ = all; }
+        void set_discovery_send_all_channels(bool all) { discovery_send_all_ = all; }
+
         // laberning's pair_device action: the key exchange straight to a
         // device a cover declares as its motor_address, without discovery.
         void pair_device(const std::string &device_id_hex);
@@ -254,9 +263,9 @@ namespace IOHC {
             bool is_stop{false};
             bool log_held{false};  // this try holds the frame log
             // Diagnostic: reception counters at the try's start and at our answer.
-            uint32_t try_preambles_at{0};
+            uint32_t try_syncs_at{0};
             uint32_t try_frames_at{0};
-            uint32_t answer_preambles_at{0};
+            uint32_t answer_syncs_at{0};
             uint32_t answer_frames_at{0};
         } exchange_;
         bool start_exchange_(ExchangeFor what, const IOHC::address &dst, uint8_t cmd, const uint8_t *data,
@@ -327,6 +336,22 @@ namespace IOHC {
         void send_roll_call_attempt_();
         void report_roll_call_();
 
+        // Signal level readings while a broadcast waits for its replies
+        // (discovery and roll-call): per channel the strongest level and how
+        // many readings reached the busy limit, logged once per attempt. A
+        // strong level without a decoded reply means a reply was on the air
+        // but not received; nothing above the limit means no device answered.
+        struct RssiStats {
+            int16_t max_dbm;
+            uint16_t loud;
+            uint16_t total;
+        };
+        std::array<RssiStats, 3> rssi_stats_{};
+        uint32_t rssi_last_reading_us_{0};
+        void reset_rssi_stats_();
+        void take_rssi_reading_();
+        void log_rssi_stats_(const char *what, uint8_t attempt, uint8_t attempts);
+
         // --- Channel access and transmission ---
         enum class ChannelAccessStatus : uint8_t { SENT, CHANNEL_BUSY };
         int16_t busy_limit_dbm_() const;
@@ -368,6 +393,8 @@ namespace IOHC {
         bool saw_key_challenge_{false};
         bool key_refused_{false};
         uint8_t discovery_attempt_{0};
+        bool discovery_listen_all_{false};
+        bool discovery_send_all_{false};
         uint8_t confirm_try_{0};
         uint8_t key_round_{0};
         uint32_t session_freq_{0};
