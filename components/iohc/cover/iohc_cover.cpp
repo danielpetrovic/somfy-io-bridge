@@ -213,7 +213,7 @@ void IOHCCover::check_confirmation_() {
   if (!confirm_pending_) {
     return;
   }
-  if (!parent_->confirm_resend_wanted()) {
+  if (!parent_->confirm_resend_wanted() || mode_ != Mode::POSITION) {
     confirm_pending_ = false;
     return;
   }
@@ -411,6 +411,8 @@ void IOHCCover::set_mode(Mode mode) {
   }
   if (mode != Mode::TWO_WAY)
     cancel_2w_resend_();
+  if (mode != Mode::POSITION)
+    confirm_pending_ = false;
   mode_ = mode;
   cover_prefs_.putUChar("mode", static_cast<uint8_t>(mode));
 }

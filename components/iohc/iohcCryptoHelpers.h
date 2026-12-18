@@ -14,8 +14,8 @@
    limitations under the License.
  */
 
-// Port of upstream's iohcCryptoHelpers.h. The ESP32 path is pure mbedtls,
-// no library beyond what arduino-esp32 bundles. Upstream's
+// Port of upstream's iohcCryptoHelpers.h. The ESP32 path uses a
+// self-contained AES-128 (see iohcCryptoHelpers.cpp), no library. Upstream's
 // crypto2Wutils.h is not vendored: none of its symbols are used here, and
 // the 2W functions below follow laberning/home_io_control instead.
 
@@ -31,8 +31,6 @@
     #include <Crypto.h>
     #include <AES.h>
     #include <CTR.h>
-#elif defined(ESP32)
-    #include "mbedtls/aes.h"        // AES functions
 #endif
 
 #define CRC_POLYNOMIAL_CCITT    0x8408
