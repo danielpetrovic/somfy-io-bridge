@@ -15,7 +15,7 @@
 namespace esphome {
 namespace iohc {
 
-class IOHCCover : public cover::Cover, public Component, public IOHCDevice {
+class IOHCCover : public cover::Cover, public Component, public IOHCDevice, public IOHCCoverSettings {
  public:
   // POSITION ("One-Way", the default): sends percentage targets to the
   //   motor over 1W, which lands where commanded. The displayed position
@@ -50,12 +50,12 @@ class IOHCCover : public cover::Cover, public Component, public IOHCDevice {
   // the actual live value the remote uses.
   void set_my_pattern_default_extended(bool extended) { my_pattern_default_extended_ = extended; }
 
-  bool get_my_pattern_extended() const { return my_pattern_extended_; }
+  bool get_my_pattern_extended() const override { return my_pattern_extended_; }
   // My Pattern switch's write_state() entry point - persists to NVS and
   // immediately forwards the new value to remote_, mirrors set_mode()'s
   // own pattern exactly. See IOHC::RemoteButton::Vent/SetMy in
   // iohc_remote1w.h for what this actually controls.
-  void set_my_pattern_extended(bool extended);
+  void set_my_pattern_extended(bool extended) override;
 
   // Compile-time seed only - resolved from cover/__init__.py's invert
   // option, called by codegen before setup()/cover_prefs_ exist. Only
@@ -63,13 +63,13 @@ class IOHCCover : public cover::Cover, public Component, public IOHCDevice {
   // set_invert() below for the actual live value control()/loop() use.
   void set_invert_default(bool invert) { invert_default_ = invert; }
 
-  bool get_invert() const { return invert_; }
+  bool get_invert() const override { return invert_; }
   // Invert Direction switch's write_state() entry point - persists to NVS
   // and updates the live value, mirrors set_my_pattern_extended()'s own
   // pattern exactly. See control()'s own comments for what this actually
   // flips (which RemoteButton gets sent, and the HA-space/motor-space
   // conversion on both the command and position-readback sides).
-  void set_invert(bool invert);
+  void set_invert(bool invert) override;
 
   // Compile-time seeds only - resolved from cover/__init__.py's
   // travel_time_open/travel_time_close options, called by codegen before
@@ -86,10 +86,10 @@ class IOHCCover : public cover::Cover, public Component, public IOHCDevice {
   // translates that into the raw/motor-space assignment BlindPosition
   // actually needs (see its own comment for why that mapping has to
   // flip when invert_ is on).
-  uint32_t get_travel_time_open() const { return travel_time_open_; }
-  void set_travel_time_open(uint32_t seconds);
-  uint32_t get_travel_time_close() const { return travel_time_close_; }
-  void set_travel_time_close(uint32_t seconds);
+  uint32_t get_travel_time_open() const override { return travel_time_open_; }
+  void set_travel_time_open(uint32_t seconds) override;
+  uint32_t get_travel_time_close() const override { return travel_time_close_; }
+  void set_travel_time_close(uint32_t seconds) override;
 
   // Optional (6/32 hex chars). If both set, the bonded identity comes from
   // YAML/secrets.yaml instead of being randomly generated into this board's
@@ -133,7 +133,12 @@ class IOHCCover : public cover::Cover, public Component, public IOHCDevice {
   // IOHCEndpoint: the 2W engine controls this cover while its Mode is Two-Way.
   bool is_two_way() const override { return mode_ == Mode::TWO_WAY; }
   const char *endpoint_name() const override { return LOG_STR_ARG(this->get_log_name()); }
+  // Compile-time value (YAML status_refresh_interval), used until the
+  // Status Refresh Interval (2W) number is changed; that value is kept in
+  // NVS and wins from then on (see setup()).
   void set_status_refresh_interval_ms(uint32_t ms) { status_refresh_interval_ms_ = ms; }
+  uint32_t get_status_refresh_interval_ms() const override { return status_refresh_interval_ms_; }
+  void set_status_refresh_interval_live(uint32_t ms) override;
 
   // The motor's own io address (6 hex chars), NOT this bridge's 1W virtual
   // remote identity (node/key above, a separate, locally-generated

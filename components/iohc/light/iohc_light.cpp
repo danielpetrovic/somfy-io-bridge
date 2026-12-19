@@ -46,10 +46,14 @@ void IOHCLight::setup() {
   prefs_namespace_ = light_nvs_namespace_for(this->nvs_key_);
   prefs_.begin(prefs_namespace_.c_str(), false);
   two_way_ = prefs_.getUChar("mode", MODE_ONE_WAY) == MODE_TWO_WAY;
-
+  // An entity's saved value, once it has been changed; until then the YAML value.
+  status_refresh_interval_ms_ = prefs_.getUInt("refresh_ms", status_refresh_interval_ms_);
+  on_ms_ = prefs_.getUInt("on_ms", on_ms_);
+  off_ms_ = prefs_.getUInt("off_ms", off_ms_);
+  slider_frame_ = prefs_.getBool("frame", slider_frame_);
   // One-Way with fade times: off at boot, like ESPHome's light.
-  if (has_fade_)
-    estimate_ = {0.0F, 0.0F, millis()};
+  estimate_ = {0.0F, 0.0F, millis()};
+  apply_fade_();
 
   parent_->register_endpoint(this);
   // Two-Way: the device's level is read after boot (and refreshed at rest
@@ -260,6 +264,45 @@ void IOHCLight::sent_(IOHC::RemoteButton button, int open_percent) {
 }
 
 void IOHCLight::cancel_stop_() { this->cancel_timeout(STOP_TIMEOUT); }
+
+void IOHCLight::apply_fade_() {
+  const uint32_t now = millis();
+  // Keep the level the estimate has reached; only the rates change.
+  if (has_fade_)
+    estimate_ = oneway::travel_settled(estimate_, rates_, now);
+  has_fade_ = on_ms_ > 0 && off_ms_ > 0;
+  rates_ = {on_ms_, off_ms_};
+  slider_way_ = slider_frame_ ? oneway::SliderWay::FRAME : oneway::SliderWay::TIMED;
+}
+
+void IOHCLight::set_on_duration_live(uint32_t ms) {
+  on_ms_ = ms;
+  prefs_.putUInt("on_ms", ms);
+  cancel_stop_();
+  pending_value_.reset();
+  apply_fade_();
+}
+
+void IOHCLight::set_off_duration_live(uint32_t ms) {
+  off_ms_ = ms;
+  prefs_.putUInt("off_ms", ms);
+  cancel_stop_();
+  pending_value_.reset();
+  apply_fade_();
+}
+
+void IOHCLight::set_slider_frame_live(bool frame) {
+  slider_frame_ = frame;
+  prefs_.putBool("frame", frame);
+  apply_fade_();
+}
+
+void IOHCLight::set_status_refresh_interval_live(uint32_t ms) {
+  status_refresh_interval_ms_ = ms;
+  prefs_.putUInt("refresh_ms", ms);
+  if (has_motor_address_)
+    parent_->controller2w().set_refresh_interval(motor_address_, ms);
+}
 
 void IOHCLight::show_(float level) {
   if (state_ == nullptr)

@@ -1289,6 +1289,18 @@ namespace IOHC {
         if (refresh_interval_ms != 0 && s.next_refresh_ms == 0) s.next_refresh_ms = 1;
     }
 
+    void IOHCController2W::set_refresh_interval(const IOHC::address &motor, uint32_t refresh_interval_ms) {
+        Session2W &s = sessions_[pack_address(motor)];
+        s.refresh_interval_ms = refresh_interval_ms;
+        if (refresh_interval_ms == 0) {
+            s.next_refresh_ms = 0;
+            return;
+        }
+        // The first refresh after a change is planned like the one after boot.
+        s.next_refresh_ms = esphome::millis() + periodic_poll_first_delay_ms(esp_random());
+        if (s.next_refresh_ms == 0) s.next_refresh_ms = 1;
+    }
+
     void IOHCController2W::note_status_reported_(Session2W &s) {
         if (s.refresh_interval_ms == 0) return;
         s.next_refresh_ms = esphome::millis() + periodic_poll_jittered_interval_ms(s.refresh_interval_ms, esp_random());

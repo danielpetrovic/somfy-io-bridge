@@ -64,6 +64,19 @@ select:
     device_id: ${switch_id}_device
     switch_id: ${switch_id}
 
+number:
+  # Two-Way: read the receiver's status whenever it has reported none for
+  # this many minutes (0 = off). Starts from status_refresh_interval above;
+  # once changed here, the value persists in NVS.
+  - platform: iohc
+    id: ${switch_id}_status_refresh_interval
+    name: "Status Refresh Interval (2W)"
+    icon: mdi:timer-sync-outline
+    device_id: ${switch_id}_device
+    switch_id: ${switch_id}
+    type: status_refresh_interval
+    entity_category: config
+
 sensor:
   # This bridge's own signal strength for the last frame heard from the
   # receiver, any frame, 1W or 2W. Requires motor_address.

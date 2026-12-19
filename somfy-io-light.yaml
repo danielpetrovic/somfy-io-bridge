@@ -18,7 +18,11 @@
 # default) leaves the light on/off in One-Way. `set_position` (One-Way, needs
 # the durations) chooses how a slider value is sent: "timed" (on or off, then
 # one stop when the estimate reaches the value) or "frame" (one position
-# frame, for a device known to obey it). See README "Lights".
+# frame, for a device known to obey it). These three and
+# `status_refresh_interval` are the starting values of the On Duration (1W),
+# Off Duration (1W), Set Position (1W) and Status Refresh Interval (2W)
+# entities; a value changed on the light's device page is kept (also across
+# reflashes) and wins from then on. See README "Lights".
 substitutions:
   light_id: "changeme"
   light_name: "Change Me"
@@ -79,6 +83,51 @@ select:
     name: "Mode"
     device_id: ${light_id}_device
     light_id: ${light_id}_io
+  # One-Way: how a brightness reaches the light, "Timed" (on or off, then one
+  # stop when the estimate reaches the value) or "Frame" (one position
+  # frame). Needs On/Off Duration (1W). Starts from the set_position
+  # substitution above; once changed here, the choice persists in NVS.
+  - platform: iohc
+    id: ${light_id}_set_position
+    name: "Set Position (1W)"
+    icon: mdi:tune-variant
+    device_id: ${light_id}_device
+    light_id: ${light_id}_io
+    type: set_position
+    entity_category: config
+
+number:
+  # One-Way: how long the light's own fade takes from off to full (On) and
+  # from full to off (Off), in seconds; both above 0 give the light a level
+  # estimate and a brightness slider in One-Way, 0 leaves it on/off. Start
+  # from the on_duration/off_duration substitutions above; once changed
+  # here, the values persist in NVS.
+  - platform: iohc
+    id: ${light_id}_on_duration
+    name: "On Duration (1W)"
+    icon: mdi:timer-outline
+    device_id: ${light_id}_device
+    light_id: ${light_id}_io
+    type: on_duration
+    entity_category: config
+  - platform: iohc
+    id: ${light_id}_off_duration
+    name: "Off Duration (1W)"
+    icon: mdi:timer-outline
+    device_id: ${light_id}_device
+    light_id: ${light_id}_io
+    type: off_duration
+    entity_category: config
+  # Two-Way: read the light's status whenever it has reported none for this
+  # many minutes (0 = off). Starts from status_refresh_interval above.
+  - platform: iohc
+    id: ${light_id}_status_refresh_interval
+    name: "Status Refresh Interval (2W)"
+    icon: mdi:timer-sync-outline
+    device_id: ${light_id}_device
+    light_id: ${light_id}_io
+    type: status_refresh_interval
+    entity_category: config
 
 sensor:
   # This bridge's own signal strength for the last frame heard from the

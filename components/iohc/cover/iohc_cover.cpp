@@ -93,6 +93,11 @@ void IOHCCover::setup() {
     remote_.position_tracker().setPosition(raw_position * 100.0f);
   }
 
+  // "refresh_ms": the Status Refresh Interval (2W) number's value, saved
+  // once it is changed in Home Assistant; until then the YAML
+  // status_refresh_interval applies.
+  status_refresh_interval_ms_ = cover_prefs_.getUInt("refresh_ms", status_refresh_interval_ms_);
+
   parent_->register_endpoint(this);
   // Two-Way: the motor's status is read after boot (and refreshed at rest
   // when status_refresh_interval is set); until then the saved position shows.
@@ -427,6 +432,13 @@ void IOHCCover::set_invert(bool invert) {
   invert_ = invert;
   cover_prefs_.putBool("invert", invert);
   apply_travel_times_();
+}
+
+void IOHCCover::set_status_refresh_interval_live(uint32_t ms) {
+  status_refresh_interval_ms_ = ms;
+  cover_prefs_.putUInt("refresh_ms", ms);
+  if (has_motor_address_)
+    parent_->controller2w().set_refresh_interval(motor_address_, ms);
 }
 
 void IOHCCover::set_travel_time_open(uint32_t seconds) {

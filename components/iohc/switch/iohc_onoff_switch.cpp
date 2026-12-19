@@ -42,6 +42,7 @@ void IOHCOnOffSwitch::setup() {
   prefs_namespace_ = switch_nvs_namespace_for(this->nvs_key_);
   prefs_.begin(prefs_namespace_.c_str(), false);
   two_way_ = prefs_.getUChar("mode", MODE_ONE_WAY) == MODE_TWO_WAY;
+  status_refresh_interval_ms_ = prefs_.getUInt("refresh_ms", status_refresh_interval_ms_);
 
   // Nothing is switched at boot: Two-Way reads the device's state, One-Way
   // shows nothing until the first command.
@@ -100,6 +101,13 @@ void IOHCOnOffSwitch::on_2w_report(std::optional<float> current_closure, std::op
 void IOHCOnOffSwitch::on_2w_command_failed(bool was_stop, bool resendable) {
   // The status read the engine schedules after a failure shows the real state.
   ESP_LOGD(TAG, "%s: Two-Way command not carried out", endpoint_name());
+}
+
+void IOHCOnOffSwitch::set_status_refresh_interval_live(uint32_t ms) {
+  status_refresh_interval_ms_ = ms;
+  prefs_.putUInt("refresh_ms", ms);
+  if (has_motor_address_)
+    parent_->controller2w().set_refresh_interval(motor_address_, ms);
 }
 
 void IOHCOnOffSwitch::set_two_way(bool two_way) {

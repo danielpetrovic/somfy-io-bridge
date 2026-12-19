@@ -125,7 +125,7 @@ class LightWriteGate {
 //   slider value is either an on or off with one timed stop when the estimate
 //   reaches it (set_position: timed, the default) or one position frame
 //   (set_position: frame). Nothing is persisted: after a boot it shows off.
-class IOHCLight : public light::LightOutput, public Component, public IOHCDevice {
+class IOHCLight : public light::LightOutput, public Component, public IOHCDevice, public IOHCFadeSettings {
  public:
   void setup() override;
   void loop() override;
@@ -147,13 +147,26 @@ class IOHCLight : public light::LightOutput, public Component, public IOHCDevice
   void set_nvs_key(const std::string &key) { nvs_key_ = key; }
   void set_motor_address(const std::string &motor_address_hex);
   void set_low_power_2w(bool low_power) { low_power_2w_ = low_power; }
+  // The YAML values, used until the entities (Status Refresh Interval (2W),
+  // On Duration (1W), Off Duration (1W), Set Position (1W)) are changed;
+  // a changed value is kept in this light's NVS namespace (see setup()).
   void set_status_refresh_interval_ms(uint32_t ms) { status_refresh_interval_ms_ = ms; }
   void set_dimmable(bool dimmable) { dimmable_ = dimmable; }
   void set_fade_durations(uint32_t on_ms, uint32_t off_ms) {
-    rates_ = {on_ms, off_ms};
-    has_fade_ = true;
+    on_ms_ = on_ms;
+    off_ms_ = off_ms;
   }
-  void set_slider_frame(bool frame) { slider_way_ = frame ? oneway::SliderWay::FRAME : oneway::SliderWay::TIMED; }
+  void set_slider_frame(bool frame) { slider_frame_ = frame; }
+
+  uint32_t get_status_refresh_interval_ms() const override { return status_refresh_interval_ms_; }
+  void set_status_refresh_interval_live(uint32_t ms) override;
+  // IOHCFadeSettings
+  uint32_t get_on_duration_ms() const override { return on_ms_; }
+  uint32_t get_off_duration_ms() const override { return off_ms_; }
+  void set_on_duration_live(uint32_t ms) override;
+  void set_off_duration_live(uint32_t ms) override;
+  bool get_slider_frame() const override { return slider_frame_; }
+  void set_slider_frame_live(bool frame) override;
 
   // IOHCEndpoint
   bool motor_matches(const uint8_t *source) const override;
@@ -185,6 +198,10 @@ class IOHCLight : public light::LightOutput, public Component, public IOHCDevice
   void send_oneway_(IOHC::RemoteButton button, int open_percent = -1);
   void sent_(IOHC::RemoteButton button, int open_percent);
   void cancel_stop_();
+  // The fade times and slider way into the estimate's rates: both durations
+  // above 0 give the light a level estimate, otherwise it is on/off in
+  // One-Way (a slider value goes to its nearer end).
+  void apply_fade_();
   void show_(float level);
   void publish_estimate_(uint32_t now);
 
@@ -208,6 +225,9 @@ class IOHCLight : public light::LightOutput, public Component, public IOHCDevice
   std::string prefs_namespace_;
 
   // One-Way estimate (laberning's OneWayTravel) and slider.
+  uint32_t on_ms_{0};
+  uint32_t off_ms_{0};
+  bool slider_frame_{false};
   bool has_fade_{false};
   oneway::TravelRates rates_;
   oneway::TravelEstimate estimate_;

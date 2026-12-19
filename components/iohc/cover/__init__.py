@@ -24,7 +24,7 @@ from esphome.const import (
     ENTITY_CATEGORY_DIAGNOSTIC,
 )
 
-from .. import IOHCComponent, IOHCDevice, iohc_ns
+from .. import IOHCComponent, IOHCCoverSettings, IOHCDevice, iohc_ns
 
 CODEOWNERS = ["@danielpetrovic"]
 DEPENDENCIES = ["iohc"]
@@ -46,7 +46,7 @@ CONF_INVERT = "invert"
 CONF_TRAVEL_TIME_OPEN = "travel_time_open"
 CONF_TRAVEL_TIME_CLOSE = "travel_time_close"
 
-IOHCCover = iohc_ns.class_("IOHCCover", cover.Cover, cg.Component, IOHCDevice)
+IOHCCover = iohc_ns.class_("IOHCCover", cover.Cover, cg.Component, IOHCDevice, IOHCCoverSettings)
 
 
 def validate_hex_string(length):

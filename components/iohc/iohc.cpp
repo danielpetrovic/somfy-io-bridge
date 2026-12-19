@@ -10,7 +10,6 @@
 #include "esphome/core/hal.h"
 #include "esphome/core/application.h"
 #include "iohc_endpoint.h"
-#include "cover/iohc_cover.h"
 #include "esp_timer.h"
 #include <algorithm>
 #include <type_traits>

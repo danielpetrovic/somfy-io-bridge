@@ -35,7 +35,10 @@
 # `status_refresh_interval` (Two-Way mode only) reads the motor's status
 # whenever it has reported none for that long, so a move made elsewhere
 # shows up within the interval: "0s" (off) or at least "1min"; "5min" suits
-# a mains motor, a battery motor every hour or more, or not at all.
+# a mains motor, a battery motor every hour or more, or not at all. It is
+# the starting value of the Status Refresh Interval (2W) number; once that is
+# changed on the cover's device page, its value is kept (also across
+# reflashes) and this one no longer applies.
 # `battery` (Two-Way mode only) adds Battery Low and Battery (High / Medium /
 # Low) entities with the coarse battery level a battery or solar motor
 # reports in every status.
@@ -232,6 +235,17 @@ number:
     device_id: ${cover_id}_device
     cover_id: ${cover_id}
     type: travel_time_close
+    entity_category: config
+  # Two-Way: read the motor's status whenever it has reported none for this
+  # many minutes (0 = off). Starts from the status_refresh_interval
+  # substitution above; once changed here, the choice persists in NVS.
+  - platform: iohc
+    id: ${cover_id}_status_refresh_interval
+    name: "Status Refresh Interval (2W)"
+    icon: mdi:timer-sync-outline
+    device_id: ${cover_id}_device
+    cover_id: ${cover_id}
+    type: status_refresh_interval
     entity_category: config
 
 sensor:

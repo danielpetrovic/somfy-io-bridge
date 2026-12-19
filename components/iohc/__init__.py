@@ -26,6 +26,9 @@ IOHCComponent = iohc_ns.class_("IOHCComponent", cg.Component)
 # Every entity with its own io device (cover, light, on/off receiver); the
 # helper entities (Mode select, buttons, RSSI sensor) take any of them.
 IOHCDevice = iohc_ns.class_("IOHCDevice")
+# A cover's and a light's own settings entities (see iohc_device.h).
+IOHCCoverSettings = iohc_ns.class_("IOHCCoverSettings")
+IOHCFadeSettings = iohc_ns.class_("IOHCFadeSettings")
 
 CONF_COVER_ID = "cover_id"
 CONF_LIGHT_ID = "light_id"

@@ -46,7 +46,10 @@ class IOHCOnOffSwitch : public switch_::Switch, public Component, public IOHCDev
   void set_nvs_key(const std::string &key) { nvs_key_ = key; }
   void set_motor_address(const std::string &motor_address_hex);
   void set_low_power_2w(bool low_power) { low_power_2w_ = low_power; }
+  // The YAML value, used until the Status Refresh Interval (2W) number is changed.
   void set_status_refresh_interval_ms(uint32_t ms) { status_refresh_interval_ms_ = ms; }
+  uint32_t get_status_refresh_interval_ms() const override { return status_refresh_interval_ms_; }
+  void set_status_refresh_interval_live(uint32_t ms) override;
 
   // IOHCEndpoint
   bool motor_matches(const uint8_t *source) const override;

@@ -31,8 +31,8 @@ import esphome.config_validation as cv
 from esphome.components import switch
 from esphome.const import CONF_TYPE
 
-from .. import IOHCComponent, IOHCDevice, iohc_ns
-from ..cover import IOHCCover, _validate_refresh_interval, validate_hex_string
+from .. import IOHCComponent, IOHCCoverSettings, IOHCDevice, iohc_ns
+from ..cover import _validate_refresh_interval, validate_hex_string
 
 CODEOWNERS = ["@danielpetrovic"]
 DEPENDENCIES = ["iohc"]
@@ -61,7 +61,7 @@ IOHCOnOffSwitch = iohc_ns.class_("IOHCOnOffSwitch", switch.Switch, cg.Component,
 
 CONFIG_SWITCH_SCHEMA = switch.switch_schema(IOHCConfigSwitch).extend(
     {
-        cv.Required(CONF_COVER_ID): cv.use_id(IOHCCover),
+        cv.Required(CONF_COVER_ID): cv.use_id(IOHCCoverSettings),
     }
 ).extend(cv.COMPONENT_SCHEMA)
 

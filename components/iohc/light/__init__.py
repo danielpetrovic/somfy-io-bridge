@@ -16,7 +16,7 @@ import esphome.config_validation as cv
 from esphome.components import light
 from esphome.const import CONF_DEFAULT_TRANSITION_LENGTH, CONF_OUTPUT_ID
 
-from .. import IOHCComponent, IOHCDevice, iohc_ns
+from .. import IOHCComponent, IOHCDevice, IOHCFadeSettings, iohc_ns
 from ..cover import _validate_refresh_interval, validate_hex_string
 
 CODEOWNERS = ["@danielpetrovic"]
@@ -35,7 +35,7 @@ CONF_ON_DURATION = "on_duration"
 CONF_OFF_DURATION = "off_duration"
 CONF_SET_POSITION = "set_position"
 
-IOHCLight = iohc_ns.class_("IOHCLight", light.LightOutput, cg.Component, IOHCDevice)
+IOHCLight = iohc_ns.class_("IOHCLight", light.LightOutput, cg.Component, IOHCDevice, IOHCFadeSettings)
 
 # An ESPHome transition would send a stream of radio commands that replace
 # each other; every brightness light applies changes at once unless the YAML
@@ -63,15 +63,18 @@ IOHC_LIGHT_KEYS = {
         cv.positive_time_period_milliseconds, _validate_refresh_interval
     ),
     # One-Way: how long the device's own fade takes from off to full and
-    # back (laberning's on_duration/off_duration). With both, the light shows
-    # an estimated level and a slider value can be sent; without them (0s,
-    # the default) it is on/off only and a value goes to its nearer end.
+    # back (laberning's on_duration/off_duration). With both above 0 the
+    # light shows an estimated level and a slider value can be sent; without
+    # them (0s, the default) it is on/off only and a value goes to its nearer
+    # end. Starting values of the On Duration (1W) and Off Duration (1W)
+    # numbers; a value changed there is kept and wins from then on.
     cv.Optional(CONF_ON_DURATION, default="0s"): cv.positive_time_period_milliseconds,
     cv.Optional(CONF_OFF_DURATION, default="0s"): cv.positive_time_period_milliseconds,
     # One-Way: how a slider value reaches the device. "timed" (default): on
     # or off towards the value and one stop when the estimate reaches it.
     # "frame": one position frame carrying the value, for a device known to
-    # obey it. Both need the fade times.
+    # obey it. Both need the fade times. Starting value of the Set Position
+    # (1W) select.
     cv.Optional(CONF_SET_POSITION, default="timed"): cv.one_of("timed", "frame", lower=True),
 }
 
@@ -94,23 +97,7 @@ def _validate(config):
     return _light_schema(light_type)(config)
 
 
-def _has_fade(config):
-    return config[CONF_ON_DURATION].total_milliseconds > 0 or config[CONF_OFF_DURATION].total_milliseconds > 0
-
-
-def _validate_fade(config):
-    on_ms = config[CONF_ON_DURATION].total_milliseconds
-    off_ms = config[CONF_OFF_DURATION].total_milliseconds
-    if (on_ms > 0) != (off_ms > 0):
-        raise cv.Invalid("on_duration and off_duration go together: set both or neither")
-    if on_ms > 0 and not config[CONF_DIMMABLE]:
-        raise cv.Invalid("on_duration and off_duration need dimmable: true")
-    if config[CONF_SET_POSITION] == "frame" and on_ms == 0:
-        raise cv.Invalid("set_position: frame needs on_duration and off_duration")
-    return config
-
-
-CONFIG_SCHEMA = cv.All(_validate, _validate_fade)
+CONFIG_SCHEMA = _validate
 
 
 async def to_code(config):
@@ -134,10 +121,10 @@ async def to_code(config):
         cg.add(var.set_motor_address(config[CONF_MOTOR_ADDRESS]))
     cg.add(var.set_low_power_2w(config[CONF_LOW_POWER]))
     cg.add(var.set_status_refresh_interval_ms(config[CONF_STATUS_REFRESH_INTERVAL].total_milliseconds))
-    if _has_fade(config):
-        cg.add(
-            var.set_fade_durations(
-                config[CONF_ON_DURATION].total_milliseconds, config[CONF_OFF_DURATION].total_milliseconds
-            )
+    # Starting values; a value changed on an entity is kept and wins.
+    cg.add(
+        var.set_fade_durations(
+            config[CONF_ON_DURATION].total_milliseconds, config[CONF_OFF_DURATION].total_milliseconds
         )
-        cg.add(var.set_slider_frame(config[CONF_SET_POSITION] == "frame"))
+    )
+    cg.add(var.set_slider_frame(config[CONF_SET_POSITION] == "frame"))

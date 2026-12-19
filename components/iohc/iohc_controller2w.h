@@ -183,6 +183,9 @@ namespace IOHC {
         // whenever it has reported none for that long.
         void register_device(const IOHC::address &motor, esphome::iohc::IOHCEndpoint *endpoint, bool low_power,
                              uint32_t refresh_interval_ms);
+        // A new refresh interval for a registered device (the Status Refresh
+        // Interval (2W) number); 0 turns the refresh off.
+        void set_refresh_interval(const IOHC::address &motor, uint32_t refresh_interval_ms);
 
         // An idle RSSI reading of the channel the receiver sat on (called on
         // every QUIET_LEVEL_READING_EVERY_N_HOPS-th hop, as in laberning's hub).

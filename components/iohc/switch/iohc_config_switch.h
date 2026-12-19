@@ -2,7 +2,7 @@
 
 #include "esphome/core/component.h"
 #include "esphome/components/switch/switch.h"
-#include "../cover/iohc_cover.h"
+#include "../iohc_device.h"
 
 namespace esphome {
 namespace iohc {
@@ -21,13 +21,13 @@ class IOHCConfigSwitch : public switch_::Switch, public Component {
   // it - same ordering as IOHCModeSelect.
   float get_setup_priority() const override { return setup_priority::PROCESSOR; }
 
-  void set_cover(IOHCCover *cover) { cover_ = cover; }
+  void set_cover(IOHCCoverSettings *cover) { cover_ = cover; }
   void set_switch_type(ConfigSwitchType type) { type_ = type; }
 
  protected:
   void write_state(bool state) override;
 
-  IOHCCover *cover_{};
+  IOHCCoverSettings *cover_{};
   ConfigSwitchType type_{ConfigSwitchType::MY_PATTERN};
 };
 
