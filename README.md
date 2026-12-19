@@ -307,7 +307,7 @@ packages:
       status_refresh_interval: 5min
 ```
 
-`dimmable: "true"` adds the brightness slider. A light does not report whether it takes intermediate levels, so you opt in; without it the light is on/off only. The package creates the light, `Program (1W)`, `Program (2W)`, the Mode select and the RSSI sensor. `broadcast_type` defaults to `6` ("Light").
+`dimmable: "true"` adds the brightness slider. A light does not report whether it takes intermediate levels, so you opt in; without it the light is on/off only. Colour lights (RGB) and tunable-white lights get on, off and brightness only, as in laberning's component: io-homecontrol carries their colour and white tint in extra parameters whose encoding has not been documented against real hardware yet. The package creates the light, `Program (1W)`, `Program (2W)`, the Mode select and the RSSI sensor. `broadcast_type` defaults to `6` ("Light").
 
 **Two-Way** (the light paired to this bridge with `Program (2W)`, as a cover): on, off and a brightness are one 2W command each (the same position command as a cover: 0 is full brightness, 100 is off), confirmed by the device, and the light shows the level the device reports once it has settled. `status_refresh_interval` picks up a change made with a remote.
 
@@ -385,7 +385,7 @@ All of the above confirmed working against real motors: 14 Somfy io shutters (5 
 
 ## Files
 
-- `somfy-io-bridge.yaml`: the device config (radio setup, Wi-Fi/API/OTA, OLED display, diagnostic entities (WiFi Signal, Uptime, Loop Time, Restart Reason, Restart), configuration entities (Display, Display Brightness, Display Page Interval, TX Power Boost, Confirm And Resend, Discovery On All Channels (2W), Scan Paired Devices (2W)), the Debug Logging switch, the bridge's fixed 2W controller identity, and one `packages:` entry per physical cover).
+- `somfy-io-bridge.yaml`: the device config (radio setup, Wi-Fi/API/OTA, OLED display, diagnostic entities (WiFi Signal, Uptime, Loop Time, Restart Reason, Restart), configuration entities (Display, Display Brightness, Display Page Interval, TX Power Boost, Confirm And Resend, Discovery On All Channels (2W), Scan Paired Devices (2W)), the Debug Logging switch, the bridge's fixed 2W controller identity, and one `packages:` entry per physical cover, light or on/off receiver).
 - `somfy-io-light.yaml`: reusable package template for an io light receiver (light, Program (1W), Program (2W), Mode select, RSSI sensor), instantiated per light via substitution variables (`light_id`, `light_name`, `dimmable`, `node`, `key`, `broadcast_type`, `motor_address`, `low_power`, `status_refresh_interval`, `on_duration`/`off_duration`, `set_position` - see [Lights](#lights)).
 - `somfy-io-switch.yaml`: reusable package template for an io on/off receiver (switch, Program (1W), Program (2W), Mode select, RSSI sensor), instantiated per receiver via substitution variables (`switch_id`, `switch_name`, `node`, `key`, `broadcast_type`, `motor_address`, `low_power`, `status_refresh_interval` - see [On/off receivers](#onoff-receivers)).
 - `somfy-io-cover.yaml`: reusable package template (cover, Program (1W), Program (2W), My, Set My, Identify/Start/Stop Identify buttons, Mode select, Tilt Support and Invert Direction switches, Travel Time Open/Close (1W) numbers, RSSI sensor, and with `battery` the Battery Low and Battery sensors), instantiated per cover via substitution variables (`cover_id`, `cover_name`, `device_class`, `node`, `key`, `broadcast_type`, `motor_address` - required for Program (2W)/Two-Way mode, see [Two-Way (2W)](#two-way-2w), `low_power`, `status_refresh_interval`, `battery`, `my_pattern` - see [Tilt Support switch](#tilt-support-switch), `invert` - see [Direction inversion](#direction-inversion), `travel_time_open`/`travel_time_close` - see [Travel time](#travel-time)).
@@ -434,18 +434,18 @@ If you've come across any of these separately and are wondering how they compare
 | Install | Compile yourself (PlatformIO) | Compile yourself (ESP-IDF) | ESPHome | HA's ESPHome app |
 | Talks to HA via | MQTT | MQTT | Native API | Native API |
 | Boards | ESP32 with SX1276, chosen at build | ESP32-S3 with SX1276 | Many ESP32 boards with SX1276, SX1262 or LR1121; VELUX at 2.4 GHz with an extra board (experimental) | One: LilyGO TTGO T3 LoRa32 868 MHz V1.6.1, with ready-made YAML (pins, OLED pages) |
-| Devices | Covers | Covers, lights, switches, locks | Covers, lights, switches, heaters, water heaters, locks (Somfy, VELUX, Atlantic, Thermor, ...) | Somfy io covers, tested on roller shutters |
+| Devices | Covers | Covers, lights, switches, locks | Covers, lights, switches, heaters, water heaters, locks (Somfy, VELUX, Atlantic, Thermor, ...) | Somfy io covers, tested on roller shutters; io lights and on/off receivers (not yet tested on hardware) |
 | Radio driver | Original | Original | Built on nicolas5000 | Ported from rspaargaren¹ |
 | 1W bonding | Implemented, unsupported | Passive-only² | **Implemented** (enrolls as a remote) | **Implemented, stable** |
 | 1W control | Implemented | Not implemented | **Implemented** (open, close, stop, favourite, position from travel time) | **Implemented, stable** (also Set My, Identify, the My pattern for tilting blinds, Confirm And Resend) |
 | 2W bonding | Implemented, "unstable" | **Confirmed working** | **Confirmed working** (Discover & Pair, by address, key extraction) | **Confirmed working** (by address), Discover & Pair implemented |
 | 2W control | Implemented | **Confirmed, w/ position** | **Confirmed, w/ position**, tilt | **Confirmed, w/ position**, battery level |
 | Keep an existing hub on the same motor | - | - | **Yes** (key extraction from TaHoma or KLF 200) | No: 2W pairing takes the motor from its hub; 1W works alongside any hub |
-| 1W and 2W on one cover | - | - | Separate: a 1W identity has its own cover entity | **One cover**: the Mode select switches One-Way/Two-Way at runtime, without reflashing |
+| 1W and 2W on one cover | - | - | Separate: a 1W identity has its own cover entity | **One cover**: the Mode select switches One-Way/Two-Way at runtime, without reflashing (the same for a light or an on/off receiver) |
 | Remote presses in HA | - | - | **At once** (linked remotes) | At the next status read |
 | Tested on | - | - | Many devices and boards reported by users, plus a test suite of recorded radio frames and CI | 14 Somfy io shutters (5 mains, 9 battery/solar) in daily Two-Way use on its one board |
 | Releases | Tagged (latest v1.1.0, August 2026) | None | **None**: installs follow `main`, which changes most days | **Tagged semver releases** with release notes; a version can be pinned (`@v2.1.1`) |
-| Scope | Broad - 1W+2W, OLED, web | Broad - 2W, CLI, Ethernet | Broad - many device types, radios and boards | Narrow - Somfy io covers on one board; 1W stable, 2W ported from laberning³ |
+| Scope | Broad - 1W+2W, OLED, web | Broad - 2W, CLI, Ethernet | Broad - many device types, radios and boards | Narrow - Somfy io covers on one board, plus lights and on/off receivers; 1W stable, 2W ported from laberning³ |
 
 ¹ Same "layered origin" pattern as laberning building on nicolas5000 - see above, not a claim this repo copies rspaargaren wholesale.
 ² Only passively overhears 1W traffic (to extract remote IDs/site keys) - it does not bond or control over 1W.
@@ -453,7 +453,7 @@ If you've come across any of these separately and are wondering how they compare
 
 "-" means not compared here.
 
-The practical upshot: this bridge is the narrow one - Somfy io covers on one board, tested daily, with a configuration that works as shipped and tagged releases you can pin. `laberning/home_io_control` is the broad one - other devices, radios and boards, key extraction so an existing hub keeps working alongside, linked remotes and tilt over 2W - and new 2W work appears there first, since this bridge's 2W engine is a port of it.
+The practical upshot: this bridge is the narrow one - Somfy io covers on one board (lights and on/off receivers are new and not yet tested on hardware), tested daily, with a configuration that works as shipped and tagged releases you can pin. `laberning/home_io_control` is the broad one - other devices, radios and boards, key extraction so an existing hub keeps working alongside, linked remotes and tilt over 2W - and new 2W work appears there first, since this bridge's 2W engine is a port of it.
 
 Only the protocol/radio-level pieces were ported from rspaargaren/iohomecontrol specifically (packet framing, CRC handling, position estimation, the 1W command/pairing layer); its MQTT layer, web server, and Arduino `main.cpp` structure were not, and its 2W engine is ported from `laberning/home_io_control` instead of from rspaargaren - this repository's bridge runs entirely inside ESPHome's own component/lifecycle model.
 
