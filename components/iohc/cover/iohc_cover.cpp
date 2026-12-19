@@ -93,11 +93,11 @@ void IOHCCover::setup() {
     remote_.position_tracker().setPosition(raw_position * 100.0f);
   }
 
-  parent_->register_status_cover(this);
+  parent_->register_endpoint(this);
   // Two-Way: the motor's status is read after boot (and refreshed at rest
   // when status_refresh_interval is set); until then the saved position shows.
   if (has_motor_address_)
-    parent_->controller2w().register_cover(motor_address_, this, low_power_2w_, status_refresh_interval_ms_);
+    parent_->controller2w().register_device(motor_address_, this, low_power_2w_, status_refresh_interval_ms_);
 
   // Drop the value an earlier version of this component persisted under this
   // key (July 2026): it is stale and nothing reads it any more.

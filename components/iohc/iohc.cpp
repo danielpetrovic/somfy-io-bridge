@@ -9,6 +9,7 @@
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/application.h"
+#include "iohc_endpoint.h"
 #include "cover/iohc_cover.h"
 #include "esp_timer.h"
 #include <algorithm>
@@ -305,10 +306,10 @@ void IOHCComponent::process_frame_(IOHC::iohcPacket *packet, bool controller_don
   const auto &header = packet->payload.packet.header;
   const uint8_t *source = header.source;
 
-  // RSSI of every frame a cover's own motor sent (1W or 2W, decoded or not).
-  for (auto *cover : this->status_covers_) {
-    if (cover->motor_matches(source)) {
-      cover->update_last_rssi(packet->rssi);
+  // RSSI of every frame an endpoint's own device sent (1W or 2W, decoded or not).
+  for (auto *endpoint : this->endpoints_) {
+    if (endpoint->motor_matches(source)) {
+      endpoint->update_last_rssi(packet->rssi);
     }
   }
 
@@ -327,19 +328,19 @@ void IOHCComponent::process_frame_(IOHC::iohcPacket *packet, bool controller_don
       packet->buffer_length <= MAX_FRAME_LEN) {
     const auto &answer = packet->payload.packet.msg.p0x04_14;
     this->last_status_ms_ = static_cast<uint32_t>(esp_timer_get_time() / 1000);
-    IOHCCover *match = nullptr;
+    IOHCEndpoint *match = nullptr;
     bool commander_is_ours = false;
-    for (auto *cover : this->status_covers_) {
-      if (cover->commander_matches(answer.commanding_controller)) {
-        match = cover;
+    for (auto *endpoint : this->endpoints_) {
+      if (endpoint->commander_matches(answer.commanding_controller)) {
+        match = endpoint;
         commander_is_ours = true;
         break;
       }
     }
     if (match == nullptr) {
-      for (auto *cover : this->status_covers_) {
-        if (cover->motor_matches(source)) {
-          match = cover;
+      for (auto *endpoint : this->endpoints_) {
+        if (endpoint->motor_matches(source)) {
+          match = endpoint;
           break;
         }
       }

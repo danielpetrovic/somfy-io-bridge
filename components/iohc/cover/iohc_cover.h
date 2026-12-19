@@ -9,12 +9,13 @@
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "../iohc.h"
 #include "../iohc_remote1w.h"
+#include "../iohc_endpoint.h"
 #include <Preferences.h>
 
 namespace esphome {
 namespace iohc {
 
-class IOHCCover : public cover::Cover, public Component {
+class IOHCCover : public cover::Cover, public Component, public IOHCEndpoint {
  public:
   // POSITION ("One-Way", the default): sends percentage targets to the
   //   motor over 1W, which lands where commanded. The displayed position
@@ -125,7 +126,10 @@ class IOHCCover : public cover::Cover, public Component {
   // The motor is a low-power (battery) receiver: its 2W frames need the
   // wake-up preamble (laberning's per-device `low_power:`).
   void set_low_power_2w(bool low_power) { low_power_2w_ = low_power; }
-  bool low_power_2w() const { return low_power_2w_; }
+  bool low_power_2w() const override { return low_power_2w_; }
+  // IOHCEndpoint: the 2W engine controls this cover while its Mode is Two-Way.
+  bool is_two_way() const override { return mode_ == Mode::TWO_WAY; }
+  const char *endpoint_name() const override { return LOG_STR_ARG(this->get_log_name()); }
   void set_status_refresh_interval_ms(uint32_t ms) { status_refresh_interval_ms_ = ms; }
 
   // The motor's own io address (6 hex chars), NOT this bridge's 1W virtual
@@ -139,13 +143,13 @@ class IOHCCover : public cover::Cover, public Component {
   // nullopt when the report holds none. `moving` is the controller's verdict
   // (classify_stopped_report()). Sets the position and the direction the way
   // laberning/home_io_control's on_device_update_() does.
-  void on_2w_report(std::optional<float> current_closure, std::optional<float> target_closure, bool moving);
+  void on_2w_report(std::optional<float> current_closure, std::optional<float> target_closure, bool moving) override;
   // A Two-Way command did not get through: its predicted movement is withdrawn
   // (rollback_optimistic()); a failed stop gives back the movement it replaced.
   // `resendable`: the motor answered none of the tries, or answered "session
   // interrupted" (as opposed to really refusing the command); with Confirm
   // And Resend on, such a command is sent again (see check_2w_resend_()).
-  void on_2w_command_failed(bool was_stop, bool resendable);
+  void on_2w_command_failed(bool was_stop, bool resendable) override;
 
   // Passive 2W status (cmd 0x04 answer of a motor, overheard while another
   // controller polls it; see IOHCComponent::on_receive()). Nothing here can
@@ -157,24 +161,24 @@ class IOHCCover : public cover::Cover, public Component {
   // virtual remote address, i.e. our bridge sent the last command the motor
   // obeyed. motor_matches(): the frame was sent by this cover's configured
   // motor_address (needs motor_address, optional).
-  bool commander_matches(const uint8_t *commander) const;
-  bool motor_matches(const uint8_t *source) const;
+  bool commander_matches(const uint8_t *commander) const override;
+  bool motor_matches(const uint8_t *source) const override;
   // Closures are 0 = open, 100 = closed. target_valid is false when the
   // target echoes a non-position command (stop, vent, ...); stopped is the
   // motor's own execution state.
   void on_status_heard(float target_closure, bool target_valid, float current_closure, bool current_valid,
-                       bool stopped, uint8_t status, bool commander_is_ours, float rssi_dbm, float afc_hz);
+                       bool stopped, uint8_t status, bool commander_is_ours, float rssi_dbm, float afc_hz) override;
   // Any frame sent by this cover's motor_address, decoded or not. RSSI is a
   // property of the reception, so a misdecoded payload cannot corrupt it.
-  void update_last_rssi(float rssi_dbm);
+  void update_last_rssi(float rssi_dbm) override;
   void set_last_rssi_sensor(sensor::Sensor *s) { last_rssi_sensor_ = s; }
   // battery: true (laberning/home_io_control's Battery Low and Battery).
   void set_battery_low_sensor(binary_sensor::BinarySensor *s) { battery_low_sensor_ = s; }
   void set_battery_state_sensor(text_sensor::TextSensor *s) { battery_state_sensor_ = s; }
-  bool has_battery_sensors() const { return battery_low_sensor_ != nullptr || battery_state_sensor_ != nullptr; }
+  bool has_battery_sensors() const override { return battery_low_sensor_ != nullptr || battery_state_sensor_ != nullptr; }
   // A coarse battery level from a Two-Way status report (BatteryState:
   // 1 low, 2 normal, 3 full; 0 is no level, a mains motor).
-  void on_battery_level(uint8_t level);
+  void on_battery_level(uint8_t level) override;
 
  protected:
   void control(const cover::CoverCall &call) override;

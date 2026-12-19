@@ -59,7 +59,7 @@
 
 namespace esphome {
 namespace iohc {
-class IOHCCover;
+class IOHCEndpoint;
 class IOHCComponent;
 }  // namespace iohc
 }  // namespace esphome
@@ -103,10 +103,10 @@ namespace IOHC {
         std::array<Channel, 3> channels_{};
     };
 
-    // Per-motor state of a Two-Way cover (laberning's IoDevice fields that the
-    // command path reads and writes), keyed by the motor's 2W address.
+    // Per-device state of a Two-Way endpoint (laberning's IoDevice fields that
+    // the command path reads and writes), keyed by the device's 2W address.
     struct Session2W {
-        esphome::iohc::IOHCCover *cover{nullptr};
+        esphome::iohc::IOHCEndpoint *endpoint{nullptr};
         bool low_power{false};
         // Wake belief evidence (decisions::TargetEvidence).
         uint32_t last_moving_evidence_ms{0};
@@ -174,15 +174,15 @@ namespace IOHC {
         void scan_paired_devices();
 
         // A 2W command (EXECUTE main bytes: Open/Close/Position/Stop) to a
-        // Two-Way cover's motor, under this bridge's system key.
+        // Two-Way endpoint's device, under this bridge's system key.
         void send_command(const IOHC::address &to, bool low_power, uint8_t main0, uint8_t main1,
-                          esphome::iohc::IOHCCover *cover);
+                          esphome::iohc::IOHCEndpoint *endpoint);
 
-        // A cover with a motor_address, from its setup(): while its Mode is
+        // An endpoint with a motor_address, from its setup(): while its Mode is
         // Two-Way, its status is read after boot and, with a refresh interval,
         // whenever it has reported none for that long.
-        void register_cover(const IOHC::address &motor, esphome::iohc::IOHCCover *cover, bool low_power,
-                            uint32_t refresh_interval_ms);
+        void register_device(const IOHC::address &motor, esphome::iohc::IOHCEndpoint *endpoint, bool low_power,
+                             uint32_t refresh_interval_ms);
 
         // An idle RSSI reading of the channel the receiver sat on (called on
         // every QUIET_LEVEL_READING_EVERY_N_HOPS-th hop, as in laberning's hub).

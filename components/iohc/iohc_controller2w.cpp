@@ -25,7 +25,7 @@
 #include "iohc_2w_frame.h"
 #include "iohcCryptoHelpers.h"
 #include "iohc_log_buffer.h"
-#include "cover/iohc_cover.h"
+#include "iohc_endpoint.h"
 #include "iohc.h"
 #include "esphome/core/log.h"
 #include "esphome/core/hal.h"
@@ -962,11 +962,11 @@ namespace IOHC {
             ESP_LOGW(TAG, "Pair %s: the device ID must be exactly 6 hex characters", device_id_hex.c_str());
             return;
         }
-        esphome::iohc::IOHCCover *declared = nullptr;
+        esphome::iohc::IOHCEndpoint *declared = nullptr;
         if (owner_ != nullptr) {
-            for (auto *cover : owner_->covers()) {
-                if (cover->motor_matches(id)) {
-                    declared = cover;
+            for (auto *endpoint : owner_->endpoints()) {
+                if (endpoint->motor_matches(id)) {
+                    declared = endpoint;
                     break;
                 }
             }
@@ -984,7 +984,7 @@ namespace IOHC {
         discovery_low_power_ = declared->low_power_2w();
         char buf[7];
         ESP_LOGI(TAG, "Pairing %s (%s) directly; it must have its pairing window open", addr_str(device_, buf),
-                 LOG_STR_ARG(declared->get_log_name()));
+                 declared->endpoint_name());
         start_key_round_(1);
         run_job_();
     }
@@ -1127,11 +1127,11 @@ namespace IOHC {
     void IOHCController2W::complete_paired_() {
         char buf[7];
         addr_str(device_, buf);
-        const esphome::iohc::IOHCCover *declared = nullptr;
+        const esphome::iohc::IOHCEndpoint *declared = nullptr;
         if (owner_ != nullptr) {
-            for (auto *cover : owner_->covers()) {
-                if (cover->motor_matches(device_)) {
-                    declared = cover;
+            for (auto *endpoint : owner_->endpoints()) {
+                if (endpoint->motor_matches(device_)) {
+                    declared = endpoint;
                     break;
                 }
             }
@@ -1139,7 +1139,7 @@ namespace IOHC {
         if (declared != nullptr) {
             ESP_LOGI(TAG, "Device %s took the key and is paired to this bridge (%s). Set that cover's Mode to Two-Way "
                           "to control it over 2W.",
-                     buf, LOG_STR_ARG(declared->get_log_name()));
+                     buf, declared->endpoint_name());
         } else {
             ESP_LOGW(TAG, "Device %s took the key and is paired to this bridge. No cover declares it yet: set the "
                           "cover's motor_address to \"%c%c%c%c%c%c\", reflash, then set its Mode to Two-Way.",
@@ -1229,16 +1229,16 @@ namespace IOHC {
     void IOHCController2W::report_roll_call_() {
         // A summary line, then one line per device: a single line with the
         // whole list is cut off by the logger's line length.
-        auto declared_cover = [this](const IOHC::address &src) -> const esphome::iohc::IOHCCover * {
+        auto declared_endpoint = [this](const IOHC::address &src) -> const esphome::iohc::IOHCEndpoint * {
             if (owner_ == nullptr) return nullptr;
-            for (auto *cover : owner_->covers()) {
-                if (cover->motor_matches(src)) return cover;
+            for (auto *endpoint : owner_->endpoints()) {
+                if (endpoint->motor_matches(src)) return endpoint;
             }
             return nullptr;
         };
         size_t known = 0;
         for (const auto &r : roll_call_responders_) {
-            if (declared_cover(r.src) != nullptr) known++;
+            if (declared_endpoint(r.src) != nullptr) known++;
         }
         ESP_LOGI(TAG, "Roll-call: %u device%s detected (%u known, %u unknown)",
                  static_cast<unsigned>(roll_call_responders_.size()), roll_call_responders_.size() == 1 ? "" : "s",
@@ -1246,13 +1246,13 @@ namespace IOHC {
         for (const auto &r : roll_call_responders_) {
             char buf[7];
             addr_str(r.src, buf);
-            const esphome::iohc::IOHCCover *declared = declared_cover(r.src);
+            const esphome::iohc::IOHCEndpoint *declared = declared_endpoint(r.src);
             const char *power_save = !r.has_flags ? "unknown"
                                      : (r.flags & DISCOVERY_FLAGS_POWER_SAVE_MASK) == POWER_SAVE_LOW_POWER
                                          ? "low_power"
                                          : "always_alive";
             if (declared != nullptr) {
-                ESP_LOGI(TAG, "  %s: %s, rssi=%.1f dBm, power_save=%s", buf, LOG_STR_ARG(declared->get_log_name()),
+                ESP_LOGI(TAG, "  %s: %s, rssi=%.1f dBm, power_save=%s", buf, declared->endpoint_name(),
                          r.rssi, power_save);
             } else {
                 ESP_LOGI(TAG, "  %s: no cover declares it (motor_address), rssi=%.1f dBm, power_save=%s", buf, r.rssi,
@@ -1265,9 +1265,9 @@ namespace IOHC {
     // --- Cover commands and status reads ---
 
     void IOHCController2W::send_command(const IOHC::address &to, bool low_power, uint8_t main0, uint8_t main1,
-                                         esphome::iohc::IOHCCover *cover) {
+                                         esphome::iohc::IOHCEndpoint *endpoint) {
         Session2W &s = sessions_[pack_address(to)];
-        s.cover = cover;
+        s.endpoint = endpoint;
         s.low_power = low_power;
         // A newer command replaces one still waiting for the radio.
         s.command_pending = true;
@@ -1276,10 +1276,10 @@ namespace IOHC {
         run_pending_work_();
     }
 
-    void IOHCController2W::register_cover(const IOHC::address &motor, esphome::iohc::IOHCCover *cover, bool low_power,
-                                          uint32_t refresh_interval_ms) {
+    void IOHCController2W::register_device(const IOHC::address &motor, esphome::iohc::IOHCEndpoint *endpoint,
+                                           bool low_power, uint32_t refresh_interval_ms) {
         Session2W &s = sessions_[pack_address(motor)];
-        s.cover = cover;
+        s.endpoint = endpoint;
         s.low_power = low_power;
         const uint32_t now = esphome::millis();
         s.boot_read_ms = now + INITIAL_STATUS_REQUEST_DELAY_MS;
@@ -1317,8 +1317,7 @@ namespace IOHC {
         // rest, only for a cover whose Mode is Two-Way.
         for (auto &kv : sessions_) {
             Session2W &s = kv.second;
-            const bool two_way =
-                s.cover != nullptr && s.cover->get_mode() == esphome::iohc::IOHCCover::Mode::TWO_WAY;
+            const bool two_way = s.endpoint != nullptr && s.endpoint->is_two_way();
             IOHC::address to{static_cast<uint8_t>(kv.first >> 16), static_cast<uint8_t>(kv.first >> 8),
                              static_cast<uint8_t>(kv.first)};
             if (s.boot_read_ms != 0 && time_reached(now, s.boot_read_ms)) {
@@ -1370,13 +1369,13 @@ namespace IOHC {
             // Confirm And Resend: an interrupted session is resent like a
             // command without an answer; a real refusal is not.
             const bool interrupted = (error >> ERROR_RESP_CODE_SHIFT) == ERROR_CODE_SESSION_INTERRUPTED;
-            if (s.cover != nullptr) s.cover->on_2w_command_failed(exchange_.is_stop, /*resendable=*/interrupted);
+            if (s.endpoint != nullptr) s.endpoint->on_2w_command_failed(exchange_.is_stop, /*resendable=*/interrupted);
             schedule_poll_failure_(s, exchange_.saw_challenge);
             return;
         }
         if (outcome == ExchangeOutcome::FAILED) {
             ESP_LOGW(TAG, "Command 0x00 failed for device %s: no valid response (tries=%u)", buf, exchange_.tries);
-            if (s.cover != nullptr) s.cover->on_2w_command_failed(exchange_.is_stop, /*resendable=*/true);
+            if (s.endpoint != nullptr) s.endpoint->on_2w_command_failed(exchange_.is_stop, /*resendable=*/true);
             schedule_poll_failure_(s, exchange_.saw_challenge);
             return;
         }
@@ -1502,7 +1501,7 @@ namespace IOHC {
                 if (s.battery_level != 0xFF && s.battery_level != 0)
                     ESP_LOGI(TAG, "Device %s: battery %s -> %s", buf, battery_state_name(s.battery_level),
                              battery_state_name(level));
-                if (!s.battery_absent_logged && s.cover != nullptr && s.cover->has_battery_sensors())
+                if (!s.battery_absent_logged && s.endpoint != nullptr && s.endpoint->has_battery_sensors())
                     ESP_LOGI(TAG, "Device %s reports no battery state; it is probably mains powered", buf);
                 s.battery_absent_logged = true;
             } else if (level != s.battery_level) {
@@ -1510,7 +1509,7 @@ namespace IOHC {
                          battery_state_name(level));
             }
             s.battery_level = level;
-            if (s.cover != nullptr) s.cover->on_battery_level(level);
+            if (s.endpoint != nullptr) s.endpoint->on_battery_level(level);
         }
 
         // decode_position_report(): only 0x0000-0xC800 is a position; a stop
@@ -1573,10 +1572,10 @@ namespace IOHC {
             else
                 ESP_LOGI(TAG, "Device %s: %s (%s), no position, target %s, battery=%s", buf,
                          at_rest ? "stopped" : "moving", execution_state_name(status_byte), target_text, battery);
-            if (s.cover != nullptr)
-                s.cover->on_2w_report(current.has_value() ? std::optional<float>(*current / 512.0f) : std::nullopt,
-                                      target.has_value() ? std::optional<float>(*target / 512.0f) : std::nullopt,
-                                      !at_rest);
+            if (s.endpoint != nullptr)
+                s.endpoint->on_2w_report(current.has_value() ? std::optional<float>(*current / 512.0f) : std::nullopt,
+                                         target.has_value() ? std::optional<float>(*target / 512.0f) : std::nullopt,
+                                         !at_rest);
         }
 
         // The wake belief follows the device's own flag.
@@ -1625,10 +1624,10 @@ namespace IOHC {
 
     bool IOHCController2W::bonding_active() const {
         if (job_ != PairJob::NONE || exchange_.active || inbound_.active) return true;
-        // A Two-Way cover's motor may send its own status update at any time.
+        // A Two-Way endpoint's device may send its own status update at any time.
         if (owner_ != nullptr) {
-            for (auto *cover : owner_->covers()) {
-                if (cover->get_mode() == esphome::iohc::IOHCCover::Mode::TWO_WAY) return true;
+            for (auto *endpoint : owner_->endpoints()) {
+                if (endpoint->is_two_way()) return true;
             }
         }
         return false;
@@ -1636,12 +1635,12 @@ namespace IOHC {
 
     void IOHCController2W::on_status_update_(const IOHC::iohcPacket *packet, const uint8_t *data, uint8_t data_len) {
         const auto &src = packet->payload.packet.header.source;
-        // Only a device this bridge controls: a Two-Way cover's motor.
-        esphome::iohc::IOHCCover *declared = nullptr;
+        // Only a device this bridge controls: a Two-Way endpoint's device.
+        esphome::iohc::IOHCEndpoint *declared = nullptr;
         if (owner_ != nullptr) {
-            for (auto *cover : owner_->covers()) {
-                if (cover->motor_matches(src) && cover->get_mode() == esphome::iohc::IOHCCover::Mode::TWO_WAY) {
-                    declared = cover;
+            for (auto *endpoint : owner_->endpoints()) {
+                if (endpoint->motor_matches(src) && endpoint->is_two_way()) {
+                    declared = endpoint;
                     break;
                 }
             }
@@ -1655,7 +1654,7 @@ namespace IOHC {
         inbound_.freq = packet->frequency;
         for (uint8_t &b : inbound_.challenge) b = esp_random() & 0xff;
         Session2W &s = sessions_[pack_address(src)];
-        s.cover = declared;
+        s.endpoint = declared;
         s.low_power = declared->low_power_2w();
         // Our challenge: continuation frame, low-power clear, response
         // preamble, at once on the channel the update arrived on.

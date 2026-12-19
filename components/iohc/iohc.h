@@ -26,7 +26,7 @@
 namespace esphome {
 namespace iohc {
 
-class IOHCCover;
+class IOHCEndpoint;
 
 class IOHCComponent : public Component {
  public:
@@ -48,12 +48,13 @@ class IOHCComponent : public Component {
   bool wait_for_frame(IOHC::iohcPacket &out, uint32_t timeout_ms);
   void defer_frame(const IOHC::iohcPacket &packet, bool controller_done);
 
-  // Passive 2W status: every cover registers itself in setup() so that a
-  // motor's status answer (cmd 0x04), overheard while another controller
-  // polls it, can be matched to a cover by its "Commander" field
+  // Every entity with a device (a cover, a light, an on/off receiver)
+  // registers itself in setup(): the 2W engine finds it by its device
+  // address, and a motor's status answer (cmd 0x04), overheard while another
+  // controller polls it, can be matched to a cover by its "Commander" field
   // (our own remote address) or by the motor address.
-  void register_status_cover(IOHCCover *cover) { this->status_covers_.push_back(cover); }
-  const std::vector<IOHCCover *> &covers() const { return this->status_covers_; }
+  void register_endpoint(IOHCEndpoint *endpoint) { this->endpoints_.push_back(endpoint); }
+  const std::vector<IOHCEndpoint *> &endpoints() const { return this->endpoints_; }
 
   // This bridge's own 2W pairing and control, one shared instance for the
   // whole bridge (see iohc_controller2w.h). Distinct from the passive decode
@@ -159,7 +160,7 @@ class IOHCComponent : public Component {
   // Total received frame count, any source - only used for the debug log
   // line in on_receive() (frame numbering).
   uint32_t packets_received_{0};
-  std::vector<IOHCCover *> status_covers_;
+  std::vector<IOHCEndpoint *> endpoints_;
   bool confirm_resend_wanted_{false};
   uint32_t last_status_ms_{0};
 };
