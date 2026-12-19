@@ -356,6 +356,20 @@ packages:
       low_power: "true"
       status_refresh_interval: 60min
       battery: "true"
+  # An io light receiver (dimmer, LED receiver, on/off light) is one package
+  # instance of somfy-io-light.yaml, with its own entry in the devices list
+  # above (e.g. id: terrace_light_io_device, name: "Terrace Light"). See
+  # README "Lights" for what each var means.
+  # terrace_light_io: !include
+  #   file: somfy-io-light.yaml
+  #   vars:
+  #     light_id: terrace_light_io
+  #     light_name: "Terrace Light"
+  #     dimmable: "true"
+  #     node: !secret io_terrace_light_node
+  #     key: !secret io_terrace_light_key
+  #     motor_address: !secret io_terrace_light_motor_address
+  #     status_refresh_interval: 5min
 
 # Onboard SSD1306 128x64 OLED (same pins/model as the RTS bridge)
 i2c:

@@ -18,18 +18,12 @@ void IOHCPairButton::press_action() {
                       : type_ == IOHC::RemoteButton::SetMy         ? "Set My"
                                                                     : "Prog (2W)";
   ESP_LOGI(TAG, "%s pressed - transmitting %s", LOG_STR_ARG(this->get_log_name()), name);
-  // My and Prog2W both need cover-level handling, unlike every other button
-  // type here which just fires the 1W radio command directly - see
-  // IOHCCover::press_my() / press_prog2w(). Prog (1W) resolves to Add or
+  // The device decides what the press does (IOHCDevice::press_button()): Prog2W
+  // pairs over 2W, a cover's My recalls its favorite, every other button is
+  // the 1W remote command of the same name. Prog (1W) resolves to Add or
   // Remove internally (see IOHCRemote1W::cmd()'s RemoteButton::Prog case) -
   // the actual command sent is logged there, not here.
-  if (type_ == IOHC::RemoteButton::Vent) {
-    cover_->press_my();
-  } else if (type_ == IOHC::RemoteButton::Prog2W) {
-    cover_->press_prog2w();
-  } else {
-    cover_->remote().cmd(type_);
-  }
+  device_->press_button(type_);
 }
 
 void IOHCPairButton::dump_config() { ESP_LOGCONFIG(TAG, "Somfy IOHC Pair Button '%s'", LOG_STR_ARG(this->get_log_name())); }

@@ -6,22 +6,15 @@ namespace iohc {
 
 static const char *const TAG = "iohc.mode_select";
 
-// MODE_OPTIONS (select/__init__.py) is ["One-Way", "Two-Way"],
-// no longer index-aligned with IOHCCover::Mode's numeric values (removing
-// the old middle option, "Open / My / Close", broke that) - map explicitly
-// in both directions instead of casting. By the time this runs, the cover's
-// own setup() (which this select depends on, see get_setup_priority()) has
-// already migrated any saved Mode::MY away, so get_mode() can only ever
-// return POSITION or TWO_WAY here.
-static size_t mode_to_index(IOHCCover::Mode mode) { return mode == IOHCCover::Mode::TWO_WAY ? 1 : 0; }
-static IOHCCover::Mode index_to_mode(size_t index) {
-  return index == 1 ? IOHCCover::Mode::TWO_WAY : IOHCCover::Mode::POSITION;
-}
-
-void IOHCModeSelect::setup() { this->publish_state(mode_to_index(cover_->get_mode())); }
+// MODE_OPTIONS (select/__init__.py) is ["One-Way", "Two-Way"]: index 1 is
+// Two-Way. The device maps it to its own mode (a cover keeps the numeric
+// values of IOHCCover::Mode, see IOHCCover::set_two_way()); by the time this
+// runs, the device's own setup() (which this select depends on, see
+// get_setup_priority()) has already loaded and migrated its saved mode.
+void IOHCModeSelect::setup() { this->publish_state(device_->is_two_way() ? 1 : 0); }
 
 void IOHCModeSelect::control(size_t index) {
-  cover_->set_mode(index_to_mode(index));
+  device_->set_two_way(index == 1);
   this->publish_state(index);
 }
 

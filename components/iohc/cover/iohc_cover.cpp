@@ -537,6 +537,19 @@ void IOHCCover::press_my() {
   this->publish_state();
 }
 
+void IOHCCover::press_button(IOHC::RemoteButton button) {
+  // My and Prog2W need cover-level handling; every other button just fires
+  // the 1W radio command. Prog (1W) resolves to Add or Remove internally
+  // (see IOHCRemote1W::cmd()'s RemoteButton::Prog case).
+  if (button == IOHC::RemoteButton::Vent) {
+    press_my();
+  } else if (button == IOHC::RemoteButton::Prog2W) {
+    press_prog2w();
+  } else {
+    remote_.cmd(button);
+  }
+}
+
 void IOHCCover::press_prog2w() {
   // laberning/home_io_control's two pairing routes: a declared device is
   // paired by its address (pair_device), the key exchange straight to the

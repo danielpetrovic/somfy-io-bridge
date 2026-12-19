@@ -19,12 +19,11 @@ from esphome.const import (
     UNIT_DECIBEL_MILLIWATT,
 )
 
-from ..cover import IOHCCover
+from .. import device_id_schema, get_device, validate_one_device
 
 CODEOWNERS = ["@danielpetrovic"]
 DEPENDENCIES = ["iohc"]
 
-CONF_COVER_ID = "cover_id"
 
 TYPE_RSSI = "rssi"
 
@@ -51,11 +50,7 @@ SENSOR_SCHEMAS = {
 
 CONFIG_SCHEMA = cv.typed_schema(
     {
-        sensor_type: schema.extend(
-            {
-                cv.Required(CONF_COVER_ID): cv.use_id(IOHCCover),
-            }
-        )
+        sensor_type: cv.All(schema.extend(device_id_schema()), validate_one_device)
         for sensor_type, schema in SENSOR_SCHEMAS.items()
     },
 )
@@ -64,6 +59,6 @@ CONFIG_SCHEMA = cv.typed_schema(
 async def to_code(config):
     var = await sensor.new_sensor(config)
 
-    cover_var = await cg.get_variable(config[CONF_COVER_ID])
+    device = await get_device(config)
     if config[CONF_TYPE] == TYPE_RSSI:
-        cg.add(cover_var.set_last_rssi_sensor(var))
+        cg.add(device.set_last_rssi_sensor(var))

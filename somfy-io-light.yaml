@@ -1,0 +1,92 @@
+# Reusable per-light package for the Somfy IO bridge, for an io light
+# receiver (a dimmer, an LED receiver, an on/off light).
+# Included once per physical light from somfy-io-bridge.yaml with a unique
+# `light_id` (used to build entity/component IDs) and `light_name`
+# (documentation only - keep it identical to the matching entry's `name:` in
+# the main file's `esphome.devices` list). `${light_id}_device` must exist in
+# that list, this is what makes the light show up as its own HA device.
+# `dimmable` adds a brightness slider; leave it "false" for an on/off light
+# (the light does not report whether it dims, so you opt in).
+# `node`/`key` are the fixed 1W remote identity (One-Way), as on a cover;
+# leave both empty to auto-generate and persist it on-device instead.
+# `motor_address` is the light receiver's own address, needed for Two-Way
+# (pairing by address with Program (2W), commands, status reads) and the
+# RSSI sensor. `low_power` and `status_refresh_interval` work as on a cover.
+# `on_duration`/`off_duration` (One-Way only, dimmable only) are how long the
+# device's own fade takes from off to full and back: with both set the light
+# shows an estimated level and the slider can send a level; "0s" (the
+# default) leaves the light on/off in One-Way. `set_position` (One-Way, needs
+# the durations) chooses how a slider value is sent: "timed" (on or off, then
+# one stop when the estimate reaches the value) or "frame" (one position
+# frame, for a device known to obey it). See README "Lights".
+substitutions:
+  light_id: "changeme"
+  light_name: "Change Me"
+  dimmable: "false"
+  node: ""
+  key: ""
+  broadcast_type: "6"
+  motor_address: ""
+  low_power: "false"
+  status_refresh_interval: "0s"
+  on_duration: "0s"
+  off_duration: "0s"
+  set_position: "timed"
+
+light:
+  - platform: iohc
+    id: ${light_id}
+    output_id: ${light_id}_io
+    # Empty name: the light is the device's primary entity, named after the
+    # device (see esphome.devices in the main file).
+    name: ""
+    device_id: ${light_id}_device
+    iohc_id: iohc_hub
+    dimmable: ${dimmable}
+    node: ${node}
+    key: ${key}
+    broadcast_type: ${broadcast_type}
+    motor_address: ${motor_address}
+    low_power: ${low_power}
+    status_refresh_interval: ${status_refresh_interval}
+    on_duration: ${on_duration}
+    off_duration: ${off_duration}
+    set_position: ${set_position}
+
+button:
+  # Pairs (or unpairs) this light's 1W remote identity, like the PROG button
+  # of a physical remote; open the light's programming window first.
+  - platform: iohc
+    id: ${light_id}_prog
+    name: "Program (1W)"
+    device_id: ${light_id}_device
+    light_id: ${light_id}_io
+    type: prog
+    entity_category: config
+  # Pairs this bridge's 2W key with the light: by motor_address when set,
+  # else Discover & Pair. Open the light's pairing window first.
+  - platform: iohc
+    id: ${light_id}_prog2w
+    name: "Program (2W)"
+    device_id: ${light_id}_device
+    light_id: ${light_id}_io
+    type: prog2w
+    entity_category: config
+
+select:
+  - platform: iohc
+    id: ${light_id}_mode
+    name: "Mode"
+    device_id: ${light_id}_device
+    light_id: ${light_id}_io
+
+sensor:
+  # This bridge's own signal strength for the last frame heard from the
+  # light receiver, any frame, 1W or 2W. Requires motor_address.
+  - platform: iohc
+    id: ${light_id}_rssi
+    name: "RSSI"
+    device_id: ${light_id}_device
+    light_id: ${light_id}_io
+    type: rssi
+    entity_category: diagnostic

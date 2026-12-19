@@ -12,13 +12,10 @@ import esphome.config_validation as cv
 from esphome.components import button
 from esphome.const import CONF_ID, CONF_TYPE
 
-from .. import iohc_ns
-from ..cover import IOHCCover
+from .. import device_id_schema, get_device, iohc_ns, validate_one_device
 
 CODEOWNERS = ["@danielpetrovic"]
 DEPENDENCIES = ["iohc"]
-
-CONF_COVER_ID = "cover_id"
 
 IOHCPairButton = iohc_ns.class_("IOHCPairButton", button.Button, cg.Component)
 
@@ -45,18 +42,19 @@ TYPES = {
     "set_my": RemoteButton.SetMy,
 }
 
-CONFIG_SCHEMA = button.button_schema(IOHCPairButton).extend(
-    {
-        cv.Required(CONF_COVER_ID): cv.use_id(IOHCCover),
-        cv.Required(CONF_TYPE): cv.enum(TYPES, lower=True),
-    }
-).extend(cv.COMPONENT_SCHEMA)
+CONFIG_SCHEMA = cv.All(
+    button.button_schema(IOHCPairButton)
+    .extend(device_id_schema())
+    .extend({cv.Required(CONF_TYPE): cv.enum(TYPES, lower=True)})
+    .extend(cv.COMPONENT_SCHEMA),
+    validate_one_device,
+)
 
 
 async def to_code(config):
     var = await button.new_button(config)
     await cg.register_component(var, config)
 
-    cover_var = await cg.get_variable(config[CONF_COVER_ID])
-    cg.add(var.set_cover(cover_var))
+    device = await get_device(config)
+    cg.add(var.set_device(device))
     cg.add(var.set_button_type(config[CONF_TYPE]))

@@ -972,7 +972,7 @@ namespace IOHC {
             }
         }
         if (declared == nullptr) {
-            ESP_LOGW(TAG, "Pair %s: no cover of the YAML declares it (motor_address), so there is no power class to "
+            ESP_LOGW(TAG, "Pair %s: no cover or light of the YAML declares it (motor_address), so there is no power class to "
                           "address it with",
                      device_id_hex.c_str());
             return;
@@ -1137,12 +1137,12 @@ namespace IOHC {
             }
         }
         if (declared != nullptr) {
-            ESP_LOGI(TAG, "Device %s took the key and is paired to this bridge (%s). Set that cover's Mode to Two-Way "
+            ESP_LOGI(TAG, "Device %s took the key and is paired to this bridge (%s). Set its Mode to Two-Way "
                           "to control it over 2W.",
                      buf, declared->endpoint_name());
         } else {
-            ESP_LOGW(TAG, "Device %s took the key and is paired to this bridge. No cover declares it yet: set the "
-                          "cover's motor_address to \"%c%c%c%c%c%c\", reflash, then set its Mode to Two-Way.",
+            ESP_LOGW(TAG, "Device %s took the key and is paired to this bridge. No cover or light declares it yet: set its "
+                          "motor_address to \"%c%c%c%c%c%c\", reflash, then set its Mode to Two-Way.",
                      buf, tolower(buf[0]), tolower(buf[1]), tolower(buf[2]), tolower(buf[3]), tolower(buf[4]),
                      tolower(buf[5]));
         }
@@ -1255,7 +1255,7 @@ namespace IOHC {
                 ESP_LOGI(TAG, "  %s: %s, rssi=%.1f dBm, power_save=%s", buf, declared->endpoint_name(),
                          r.rssi, power_save);
             } else {
-                ESP_LOGI(TAG, "  %s: no cover declares it (motor_address), rssi=%.1f dBm, power_save=%s", buf, r.rssi,
+                ESP_LOGI(TAG, "  %s: no cover or light declares it (motor_address), rssi=%.1f dBm, power_save=%s", buf, r.rssi,
                          power_save);
             }
         }

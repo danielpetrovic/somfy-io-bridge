@@ -23,6 +23,31 @@ MULTI_CONF = False
 
 iohc_ns = cg.esphome_ns.namespace("iohc")
 IOHCComponent = iohc_ns.class_("IOHCComponent", cg.Component)
+# Every entity with its own io device (cover, light, on/off receiver); the
+# helper entities (Mode select, buttons, RSSI sensor) take any of them.
+IOHCDevice = iohc_ns.class_("IOHCDevice")
+
+CONF_COVER_ID = "cover_id"
+CONF_LIGHT_ID = "light_id"
+CONF_SWITCH_ID = "switch_id"
+DEVICE_ID_KEYS = (CONF_COVER_ID, CONF_LIGHT_ID, CONF_SWITCH_ID)
+
+
+def device_id_schema():
+    """The helper entity's device: exactly one of cover_id, light_id (the
+    light's output_id) or switch_id."""
+    return {cv.Optional(key): cv.use_id(IOHCDevice) for key in DEVICE_ID_KEYS}
+
+
+def validate_one_device(config):
+    return cv.has_exactly_one_key(*DEVICE_ID_KEYS)(config)
+
+
+async def get_device(config):
+    for key in DEVICE_ID_KEYS:
+        if key in config:
+            return await cg.get_variable(config[key])
+    raise ValueError("no device id")
 
 CONF_CONTROLLER_ADDRESS = "controller_address"
 CONF_SYSTEM_KEY = "system_key"

@@ -9,13 +9,13 @@
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "../iohc.h"
 #include "../iohc_remote1w.h"
-#include "../iohc_endpoint.h"
+#include "../iohc_device.h"
 #include <Preferences.h>
 
 namespace esphome {
 namespace iohc {
 
-class IOHCCover : public cover::Cover, public Component, public IOHCEndpoint {
+class IOHCCover : public cover::Cover, public Component, public IOHCDevice {
  public:
   // POSITION ("One-Way", the default): sends percentage targets to the
   //   motor over 1W, which lands where commanded. The displayed position
@@ -109,6 +109,9 @@ class IOHCCover : public cover::Cover, public Component, public IOHCEndpoint {
 
   Mode get_mode() const { return mode_; }
   void set_mode(Mode mode);
+  // IOHCDevice: the Mode select and the helper buttons.
+  void set_two_way(bool two_way) override { set_mode(two_way ? Mode::TWO_WAY : Mode::POSITION); }
+  void press_button(IOHC::RemoteButton button) override;
 
   // Dedicated My button entry point (as opposed to Prog/Identify, which only
   // need to fire the radio command). My also has to update the cover's own
@@ -171,7 +174,7 @@ class IOHCCover : public cover::Cover, public Component, public IOHCEndpoint {
   // Any frame sent by this cover's motor_address, decoded or not. RSSI is a
   // property of the reception, so a misdecoded payload cannot corrupt it.
   void update_last_rssi(float rssi_dbm) override;
-  void set_last_rssi_sensor(sensor::Sensor *s) { last_rssi_sensor_ = s; }
+  void set_last_rssi_sensor(sensor::Sensor *s) override { last_rssi_sensor_ = s; }
   // battery: true (laberning/home_io_control's Battery Low and Battery).
   void set_battery_low_sensor(binary_sensor::BinarySensor *s) { battery_low_sensor_ = s; }
   void set_battery_state_sensor(text_sensor::TextSensor *s) { battery_state_sensor_ = s; }
