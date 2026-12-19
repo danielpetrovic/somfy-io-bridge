@@ -68,8 +68,12 @@ IOHC_LIGHT_KEYS = {
     # them (0s, the default) it is on/off only and a value goes to its nearer
     # end. Starting values of the On Duration (1W) and Off Duration (1W)
     # numbers; a value changed there is kept and wins from then on.
-    cv.Optional(CONF_ON_DURATION, default="0s"): cv.positive_time_period_milliseconds,
-    cv.Optional(CONF_OFF_DURATION, default="0s"): cv.positive_time_period_milliseconds,
+    cv.Optional(CONF_ON_DURATION, default="0s"): cv.All(
+        cv.positive_time_period_milliseconds, cv.Range(max=cv.TimePeriod(seconds=25))
+    ),
+    cv.Optional(CONF_OFF_DURATION, default="0s"): cv.All(
+        cv.positive_time_period_milliseconds, cv.Range(max=cv.TimePeriod(seconds=25))
+    ),
     # One-Way: how a slider value reaches the device. "timed" (default): on
     # or off towards the value and one stop when the estimate reaches it.
     # "frame": one position frame carrying the value, for a device known to

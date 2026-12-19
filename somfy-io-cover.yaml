@@ -34,7 +34,7 @@
 # `low_power` marks a battery motor for Two-Way mode (wake-up preamble).
 # `status_refresh_interval` (Two-Way mode only) reads the motor's status
 # whenever it has reported none for that long, so a move made elsewhere
-# shows up within the interval: "0s" (off) or at least "1min"; "5min" suits
+# shows up within the interval: "0s" (off) or "1min" to "240min"; "5min" suits
 # a mains motor, a battery motor every hour or more, or not at all. It is
 # the starting value of the Status Refresh Interval (2W) number; once that is
 # changed on the cover's device page, its value is kept (also across

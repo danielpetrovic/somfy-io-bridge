@@ -64,8 +64,11 @@ def validate_hex_string(length):
 
 
 def _validate_refresh_interval(value):
+    # The Status Refresh Interval (2W) number's range: 0 (off) or 1 to 240 min.
     if 0 < value.total_milliseconds < 60000:
         raise cv.Invalid("status_refresh_interval must be 0s (off) or at least 1min")
+    if value.total_milliseconds > 240 * 60000:
+        raise cv.Invalid("status_refresh_interval must be at most 240min (4h); use 0s to turn it off")
     return value
 
 
@@ -132,7 +135,7 @@ CONFIG_SCHEMA = cv.All(_battery_entities, cover.cover_schema(IOHCCover, device_c
         # Two-Way mode: read the motor's status whenever it has reported none
         # for this long, so a change the bridge did not hear (a Situo, another
         # controller) shows up within the interval. laberning/home_io_control's
-        # status_refresh_interval: minimum 1 min, 0s (the default) = off. A
+        # status_refresh_interval: 1 to 240 min, 0s (the default) = off. A
         # low_power motor is woken on every read, so refresh it every hour or
         # more, or not at all.
         cv.Optional(CONF_STATUS_REFRESH_INTERVAL, default="0s"): cv.All(

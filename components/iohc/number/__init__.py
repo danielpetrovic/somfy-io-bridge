@@ -63,13 +63,14 @@ TYPES = {
     "off_duration": ConfigNumberType.OFF_DURATION,
 }
 
-# min, max, step per type.
+# min, max, step per type. Each range has at most 256 steps, so Home
+# Assistant shows every one of them as a slider, like the travel times.
 RANGES = {
     "travel_time_open": (1, 120, 1),
     "travel_time_close": (1, 120, 1),
-    "status_refresh_interval": (0, 1440, 1),
-    "on_duration": (0, 60, 0.1),
-    "off_duration": (0, 60, 0.1),
+    "status_refresh_interval": (0, 240, 1),
+    "on_duration": (0, 25, 0.1),
+    "off_duration": (0, 25, 0.1),
 }
 
 TRAVEL_SCHEMA = number.number_schema(IOHCConfigNumber, unit_of_measurement=UNIT_SECOND).extend(
