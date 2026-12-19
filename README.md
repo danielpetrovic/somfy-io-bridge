@@ -1,6 +1,6 @@
 # Somfy IO Bridge (ESPHome)
 
-Local, cloud-free control of Somfy IO (io-homecontrol) covers and lights from Home Assistant - no TaHoma/Connexoon box required.
+Local, cloud-free control of Somfy IO (io-homecontrol) covers, lights and on/off receivers from Home Assistant - no TaHoma/Connexoon box required.
 
 > [!IMPORTANT]
 > Everything already paired to a motor keeps working exactly as before. This bridge just adds itself as one more virtual remote alongside whatever's already there - existing physical remotes, wall switches, sensors, and TaHoma/Connexoon all keep working unchanged; nothing is removed or replaced. This matters in practice because a motor's memory for how many controllers it can remember is small and finite: Somfy doesn't publish a maximum for IO motors. The protocol itself does track a paired-controller count internally, but no public maximum could be found for this project - if you're already close to whatever your specific motor's limit turns out to be, pairing one more (including this bridge) could fail or push out an existing one. **TaHoma/Connexoon is just another paired controller here too**, no special exemption from whatever the limit turns out to be.
@@ -16,7 +16,7 @@ Drives the board's onboard SX1276 radio directly at the register level (no ESPHo
 
 Somfy IO (io-homecontrol) is a different protocol on a different frequency from Somfy RTS (one-way, rolling code). If your motor/remote actually speaks RTS instead, see [`somfy-rts-bridge`](https://github.com/danielpetrovic/somfy-rts-bridge) - check your motor/remote's own documentation (or the frequency printed on it) to know which protocol it actually speaks.
 
-**Status**: Stable for 1W (one-way) control - real-world daily use across 14 physical shutters. 2W (two-way) control with real position feedback works on Somfy io motors paired to this bridge (in daily use on all 14 of them: 5 mains-powered, 9 battery/solar), ported from [`laberning/home_io_control`](https://github.com/laberning/home_io_control) - see [Two-Way (2W)](#two-way-2w) below. io lights (dimmers, LED receivers, on/off lights) are supported in both modes, ported from the same project, but not yet confirmed on real hardware here - see [Lights](#lights).
+**Status**: Stable for 1W (one-way) control - real-world daily use across 14 physical shutters. 2W (two-way) control with real position feedback works on Somfy io motors paired to this bridge (in daily use on all 14 of them: 5 mains-powered, 9 battery/solar), ported from [`laberning/home_io_control`](https://github.com/laberning/home_io_control) - see [Two-Way (2W)](#two-way-2w) below. io lights (dimmers, LED receivers, on/off lights) and on/off receivers are supported in both modes, ported from the same project, but not yet confirmed on real hardware here - see [Lights](#lights) and [On/off receivers](#onoff-receivers).
 
 ### Cover device classes
 
@@ -317,6 +317,30 @@ packages:
 
 Brightness changes apply at once: ESPHome's default 1 s transition would send a stream of radio commands, so the light's `default_transition_length` is `0s` unless you set one, and a transition sends only its end value.
 
+## On/off receivers
+
+An io on/off receiver (for example the Somfy Izymo io on/off receiver) is a Home Assistant `switch`, with the same Mode select as a cover. The Two-Way part is ported from [`laberning/home_io_control`](https://github.com/laberning/home_io_control)'s switch, where the Izymo io on/off receiver is reported working; on this bridge it is not yet confirmed on real hardware, so please report how it works for you.
+
+Add it like a light: a device entry in `esphome: devices:` (`relation: via`), then one package instance per receiver, with `somfy-io-switch.yaml` copied next to your `somfy-io-bridge.yaml`:
+
+```yaml
+packages:
+  garden_socket_io: !include
+    file: somfy-io-switch.yaml
+    vars:
+      switch_id: garden_socket_io
+      switch_name: "Garden Socket"
+      node: !secret io_garden_socket_node
+      key: !secret io_garden_socket_key
+      motor_address: !secret io_garden_socket_motor_address
+      status_refresh_interval: 5min
+```
+
+The package creates the switch, `Program (1W)`, `Program (2W)`, the Mode select and the RSSI sensor. `broadcast_type` defaults to `15` ("On / Off Switch").
+
+- **Two-Way**: on and off are one 2W command each (the same position command as a cover: 0 on, 100 off), confirmed by the device, and the switch shows the state the device reports once it has settled.
+- **One-Way**: on is the 1W open command and off is close. One-Way gets no answer, so the switch shows what was sent.
+
 ## Broadcast type caveat
 
 `broadcast_type` (per cover, default `0` = "All") controls which device-class group the `Add`/`Pair` broadcast targets - see `sDevicesType` in `components/iohc/iohc_utils.h` for the full list. The default is confirmed working against real shutter motors; there should be no need to change it.
@@ -355,10 +379,15 @@ All of the above confirmed working against real motors: 14 Somfy io shutters (5 
 - Two-Way: on, off and brightness as 2W commands confirmed by the device, and the level the device reports.
 - One-Way: on and off, and with fade times an estimated level and a brightness sent as a timed stop or a position frame.
 
+**Implemented (on/off receivers, not yet confirmed on real hardware here):**
+- A `switch` entity (`type: on_off`) per io on/off receiver, with the Mode select, `Program (1W)`, `Program (2W)` and the RSSI sensor - see [On/off receivers](#onoff-receivers) above.
+- Two-Way: on and off as 2W commands confirmed by the device, and the state the device reports. One-Way: on and off.
+
 ## Files
 
 - `somfy-io-bridge.yaml`: the device config (radio setup, Wi-Fi/API/OTA, OLED display, diagnostic entities (WiFi Signal, Uptime, Loop Time, Restart Reason, Restart), configuration entities (Display, Display Brightness, Display Page Interval, TX Power Boost, Confirm And Resend, Discovery On All Channels (2W), Scan Paired Devices (2W)), the Debug Logging switch, the bridge's fixed 2W controller identity, and one `packages:` entry per physical cover).
 - `somfy-io-light.yaml`: reusable package template for an io light receiver (light, Program (1W), Program (2W), Mode select, RSSI sensor), instantiated per light via substitution variables (`light_id`, `light_name`, `dimmable`, `node`, `key`, `broadcast_type`, `motor_address`, `low_power`, `status_refresh_interval`, `on_duration`/`off_duration`, `set_position` - see [Lights](#lights)).
+- `somfy-io-switch.yaml`: reusable package template for an io on/off receiver (switch, Program (1W), Program (2W), Mode select, RSSI sensor), instantiated per receiver via substitution variables (`switch_id`, `switch_name`, `node`, `key`, `broadcast_type`, `motor_address`, `low_power`, `status_refresh_interval` - see [On/off receivers](#onoff-receivers)).
 - `somfy-io-cover.yaml`: reusable package template (cover, Program (1W), Program (2W), My, Set My, Identify/Start/Stop Identify buttons, Mode select, Tilt Support and Invert Direction switches, Travel Time Open/Close (1W) numbers, RSSI sensor, and with `battery` the Battery Low and Battery sensors), instantiated per cover via substitution variables (`cover_id`, `cover_name`, `device_class`, `node`, `key`, `broadcast_type`, `motor_address` - required for Program (2W)/Two-Way mode, see [Two-Way (2W)](#two-way-2w), `low_power`, `status_refresh_interval`, `battery`, `my_pattern` - see [Tilt Support switch](#tilt-support-switch), `invert` - see [Direction inversion](#direction-inversion), `travel_time_open`/`travel_time_close` - see [Travel time](#travel-time)).
 - `components/iohc/`: this repo's own `external_component` - fetched automatically via `external_components: type: git` in `somfy-io-bridge.yaml` (see Setup above), no manual copying needed.
   - Flat directory (no subdirectories except `cover/`, `light/`, `button/`, `select/`, `switch/`, `number/`, `sensor/`) - matches both git-source's auto-detection (`components/` at the repo root) and, historically, the only structure ESPHome's local-component loader supports, if you ever switch back to `type: local` for local development - see the comment in `iohc.h` for why.
@@ -368,7 +397,7 @@ All of the above confirmed working against real motors: 14 Somfy io shutters (5 
   - `iohc_endpoint.h`, `iohc_device.h`: what the 2W engine and the helper entities (Mode select, buttons, RSSI sensor) need from a cover or a light.
   - `iohc_oneway_travel.h`: the One-Way light's fade estimate and the rule that turns a brightness into One-Way commands, ported from `laberning/home_io_control`.
   - `iohc_blind_position.*`: the local travel-time position estimator, per-cover configurable (default 25s open/close, see [Travel time](#travel-time)), used for the displayed position in `One-Way` mode (see [Modes](#modes)).
-  - `cover/`, `light/`, `button/`, `select/`, `switch/`, `number/`, `sensor/`: the ESPHome platform integration (`light/`: the light entity, ported from `laberning/home_io_control`). `button/`, `switch/`, and `number/` each dispatch multiple entity types via their own `type:` field (switch: Tilt Support/Invert Direction; number: Travel Time Open/Close); `select/` implements one entity type (Mode); `sensor/` the RSSI sensor. The Battery Low and Battery sensors are created by the cover itself (`battery: "true"`).
+  - `cover/`, `light/`, `button/`, `select/`, `switch/`, `number/`, `sensor/`: the ESPHome platform integration (`light/`: the light entity, ported from `laberning/home_io_control`). `button/`, `switch/`, and `number/` each dispatch multiple entity types via their own `type:` field (switch: Tilt Support/Invert Direction, and `on_off` for an on/off receiver; number: Travel Time Open/Close); `select/` implements one entity type (Mode); `sensor/` the RSSI sensor. The Battery Low and Battery sensors are created by the cover itself (`battery: "true"`).
 
 ## OLED display
 
@@ -391,7 +420,7 @@ Not a from-scratch reimplementation - built on other people's protocol reverse-e
 This bridge's own SX1276 driver and 1W layer (`iohcRadio.*`, `iohcPacket.*`, `SX1276Helpers.*`, `iohc_remote1w.*`) were ported near-verbatim from one source; its 2W engine (`iohc_controller2w.*`) is a port of `laberning/home_io_control`'s. These are genuinely different lineages, not "based on rspaargaren" as a whole - see the table below for how the four projects actually relate.
 
 - **Radio driver and 1W layer** ported from [`rspaargaren/iohomecontrol`](https://github.com/rspaargaren/iohomecontrol) (Apache-2.0) - a standalone Arduino/PlatformIO firmware for the same SX1276 radio chip, with real working 1W pairing/commands (its own 2W path is explicitly disclaimed by its author as no longer stable). That project itself builds on [`Velocet/iown-homecontrol`](https://github.com/Velocet/iown-homecontrol) (protocol documentation and reverse-engineering, largely reconstructed from decompiled TaHoma/Cozytouch firmware) and [`cridp/iown-homecontrol-esp32sx1276`](https://github.com/cridp/iown-homecontrol-esp32sx1276) (SX1276 register handling for this exact radio chip).
-- **2W engine** (`iohc_controller2w.*`, the 2W parts of `iohc.cpp`, the frame log hold in `iohc_log_buffer.*`, and the Two-Way cover state in `cover/iohc_cover.*`) is ported from [`laberning/home_io_control`](https://github.com/laberning/home_io_control) (MIT, Copyright (c) 2026-present Lars Berning and other contributors): its exchange engine (send-and-receive, attempt plans, retries, channel access with a learned busy limit, the low-power wake belief), its pairing engine and roll-call, its idle listening, its status polling and refresh and its frame log hold, rewritten for this bridge's radio stack; also the self-contained AES-128 in `iohcCryptoHelpers.cpp`, and the light (`light/`, `iohc_oneway_travel.h`: its two-way light, its one-way light with the fade estimate and the slider rule, and its light write gate).
+- **2W engine** (`iohc_controller2w.*`, the 2W parts of `iohc.cpp`, the frame log hold in `iohc_log_buffer.*`, and the Two-Way cover state in `cover/iohc_cover.*`) is ported from [`laberning/home_io_control`](https://github.com/laberning/home_io_control) (MIT, Copyright (c) 2026-present Lars Berning and other contributors): its exchange engine (send-and-receive, attempt plans, retries, channel access with a learned busy limit, the low-power wake belief), its pairing engine and roll-call, its idle listening, its status polling and refresh and its frame log hold, rewritten for this bridge's radio stack; also the self-contained AES-128 in `iohcCryptoHelpers.cpp`, and the light (`light/`, `iohc_oneway_travel.h`: its two-way light, its one-way light with the fade estimate and the slider rule, and its light write gate) and the two-way on/off receiver (`switch/iohc_onoff_switch.*`: its switch).
 - [`nicolas5000/io-rts-esp32`](https://github.com/nicolas5000/io-rts-esp32) (Apache-2.0) - a second, independent working 2W implementation, and the project `laberning/home_io_control` is built on (per its own Acknowledgments). This bridge's earlier 2W attempts were cross-checked against it (crypto details such as the key-transfer IV); no code was copied from it.
 - The vendored/ported files live in `components/iohc/` with their original copyright headers intact - see the comment at the top of each file for what was ported near-verbatim versus rewritten for ESPHome (also summarized under [Files](#files) above).
 

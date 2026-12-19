@@ -370,6 +370,18 @@ packages:
   #     key: !secret io_terrace_light_key
   #     motor_address: !secret io_terrace_light_motor_address
   #     status_refresh_interval: 5min
+  # An io on/off receiver is one package instance of somfy-io-switch.yaml,
+  # with its own entry in the devices list above. See README "On/off
+  # receivers".
+  # garden_socket_io: !include
+  #   file: somfy-io-switch.yaml
+  #   vars:
+  #     switch_id: garden_socket_io
+  #     switch_name: "Garden Socket"
+  #     node: !secret io_garden_socket_node
+  #     key: !secret io_garden_socket_key
+  #     motor_address: !secret io_garden_socket_motor_address
+  #     status_refresh_interval: 5min
 
 # Onboard SSD1306 128x64 OLED (same pins/model as the RTS bridge)
 i2c:

@@ -1,0 +1,76 @@
+# Reusable per-receiver package for the Somfy IO bridge, for an io on/off
+# receiver (for example a Somfy Izymo io on/off receiver).
+# Included once per physical receiver from somfy-io-bridge.yaml with a
+# unique `switch_id` (used to build entity/component IDs) and `switch_name`
+# (documentation only - keep it identical to the matching entry's `name:` in
+# the main file's `esphome.devices` list). `${switch_id}_device` must exist in
+# that list, this is what makes the receiver show up as its own HA device.
+# `node`/`key` are the fixed 1W remote identity (One-Way), as on a cover;
+# leave both empty to auto-generate and persist it on-device instead.
+# `motor_address` is the receiver's own address, needed for Two-Way (pairing
+# by address with Program (2W), commands, status reads) and the RSSI sensor.
+# `low_power` and `status_refresh_interval` work as on a cover. See README
+# "On/off receivers".
+substitutions:
+  switch_id: "changeme"
+  switch_name: "Change Me"
+  node: ""
+  key: ""
+  broadcast_type: "15"
+  motor_address: ""
+  low_power: "false"
+  status_refresh_interval: "0s"
+
+switch:
+  - platform: iohc
+    id: ${switch_id}
+    type: on_off
+    # Empty name: the switch is the device's primary entity, named after the
+    # device (see esphome.devices in the main file).
+    name: ""
+    device_id: ${switch_id}_device
+    iohc_id: iohc_hub
+    node: ${node}
+    key: ${key}
+    broadcast_type: ${broadcast_type}
+    motor_address: ${motor_address}
+    low_power: ${low_power}
+    status_refresh_interval: ${status_refresh_interval}
+
+button:
+  # Pairs (or unpairs) this receiver's 1W remote identity, like the PROG
+  # button of a physical remote; open the receiver's programming window first.
+  - platform: iohc
+    id: ${switch_id}_prog
+    name: "Program (1W)"
+    device_id: ${switch_id}_device
+    switch_id: ${switch_id}
+    type: prog
+    entity_category: config
+  # Pairs this bridge's 2W key with the receiver: by motor_address when set,
+  # else Discover & Pair. Open the receiver's pairing window first.
+  - platform: iohc
+    id: ${switch_id}_prog2w
+    name: "Program (2W)"
+    device_id: ${switch_id}_device
+    switch_id: ${switch_id}
+    type: prog2w
+    entity_category: config
+
+select:
+  - platform: iohc
+    id: ${switch_id}_mode
+    name: "Mode"
+    device_id: ${switch_id}_device
+    switch_id: ${switch_id}
+
+sensor:
+  # This bridge's own signal strength for the last frame heard from the
+  # receiver, any frame, 1W or 2W. Requires motor_address.
+  - platform: iohc
+    id: ${switch_id}_rssi
+    name: "RSSI"
+    device_id: ${switch_id}_device
+    switch_id: ${switch_id}
+    type: rssi
+    entity_category: diagnostic
